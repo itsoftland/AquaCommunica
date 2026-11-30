@@ -3,6 +3,19 @@
 
 {% load static %}
 {% block content %}
+<script>
+    /* Already authenticated? Skip the login page and go straight to the dashboard. */
+    (function () {
+        try {
+            var t = localStorage.getItem("access_token");
+            if (!t) return;
+            var p = JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+            if (!p.exp || p.exp * 1000 > Date.now()) {
+                window.location.replace("{% url 'dashboard' %}");
+            }
+        } catch (e) { /* malformed token: stay on login */ }
+    })();
+</script>
 <style>
     :root {
         --brand: #0077b6;
