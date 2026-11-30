@@ -57,6 +57,7 @@ INSTALLED_APPS = [
     'apps.core.apps.CoreConfig',
     'apps.frontend.apps.FrontendConfig',
     'apps.production_apk.apps.ProductionApkConfig',
+    'apps.mqtt.apps.MqttConfig',
 ]
 
 # custom user model
