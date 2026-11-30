@@ -1,3 +1,5 @@
+import logging
+
 from django.core.paginator import Paginator
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
@@ -6,6 +8,8 @@ from ...models.audit import AuditLog
 from ...permissions import IsSuperAdmin
 from ...utlis.responses import success_response
 
+action_log = logging.getLogger("aquacommunica.action.log")
+
 
 class AuditLogListView(APIView):
     """List audit logs (newest first). Super admin only."""
@@ -13,6 +17,10 @@ class AuditLogListView(APIView):
     permission_classes = [IsAuthenticated, IsSuperAdmin]
 
     def get(self, request):
+        action_log.info(
+            f"Audit logs requested: by={request.user.id}, "
+            f"action={request.query_params.get('action')}"
+        )
         logs = AuditLog.objects.select_related("user")
 
         action = request.query_params.get("action")

@@ -169,6 +169,11 @@ LOGGING = {
             "format": "{asctime} | {levelname} | {name} | {message}",
             "style": "{",
         },
+
+        "device_formatter": {
+            "format": "{asctime} | {levelname} | {name} | {message}",
+            "style": "{",
+        },
     },
 
     # =========================
@@ -220,6 +225,45 @@ LOGGING = {
             "backupCount": 10,
             "formatter": "action_formatter",
         },
+
+        # Device (production APK) console + file
+        "device_console": {
+            "class": "logging.StreamHandler",
+            "formatter": "device_formatter",
+        },
+        "device_file": {
+            "class": "logging.handlers.RotatingFileHandler",
+            "filename": BASE_DIR / "logs" / "device.log",
+            "maxBytes": 5 * 1024 * 1024,
+            "backupCount": 10,
+            "formatter": "device_formatter",
+        },
+
+        # License server console + file
+        "license_console": {
+            "class": "logging.StreamHandler",
+            "formatter": "device_formatter",
+        },
+        "license_file": {
+            "class": "logging.handlers.RotatingFileHandler",
+            "filename": BASE_DIR / "logs" / "license_server.log",
+            "maxBytes": 5 * 1024 * 1024,
+            "backupCount": 10,
+            "formatter": "device_formatter",
+        },
+
+        # MQTT gateway console + file
+        "mqtt_console": {
+            "class": "logging.StreamHandler",
+            "formatter": "device_formatter",
+        },
+        "mqtt_file": {
+            "class": "logging.handlers.RotatingFileHandler",
+            "filename": BASE_DIR / "logs" / "mqtt.log",
+            "maxBytes": 5 * 1024 * 1024,
+            "backupCount": 10,
+            "formatter": "device_formatter",
+        },
     },
 
     # =========================
@@ -253,6 +297,27 @@ LOGGING = {
                 "action_console", 
                 "action_file"
             ],
+            "level": "INFO",
+            "propagate": False,
+        },
+
+        # Device (production APK) logger
+        "aquacommunica.devicelog": {
+            "handlers": ["device_console", "device_file"],
+            "level": "INFO",
+            "propagate": False,
+        },
+
+        # License server logger
+        "aquacommunica.licenseserver": {
+            "handlers": ["license_console", "license_file"],
+            "level": "INFO",
+            "propagate": False,
+        },
+
+        # MQTT gateway logger (module loggers use __name__)
+        "apps.mqtt": {
+            "handlers": ["mqtt_console", "mqtt_file"],
             "level": "INFO",
             "propagate": False,
         },

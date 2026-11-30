@@ -251,14 +251,45 @@ document.addEventListener("keydown", (e) => {
     document.querySelectorAll(".modal-backdrop:not([hidden])").forEach((m) => { m.hidden = true; });
 });
 
+/* When a parent user is removed, ask which child user becomes the new parent.
+   Resolves to the chosen child id, or null if cancelled. */
+let pickResolve = null;
+function pickReplacementParent(parentEmail, children) {
+    document.getElementById("pick-parent-name").textContent = parentEmail;
+    const list = document.getElementById("pick-list");
+    list.innerHTML = "";
+    children.forEach((c, i) => {
+        const label = document.createElement("label");
+        label.className = "pick-row";
+        const radio = document.createElement("input");
+        radio.type = "radio"; radio.name = "pick-child"; radio.value = c.id;
+        if (i === 0) radio.checked = true;
+        label.append(radio, " " + c.email);
+        list.appendChild(label);
+    });
+    document.getElementById("pick-modal").hidden = false;
+    return new Promise((resolve) => { pickResolve = resolve; });
+}
+function closePick(confirmed) {
+    const checked = document.querySelector('input[name="pick-child"]:checked');
+    document.getElementById("pick-modal").hidden = true;
+    if (pickResolve) pickResolve(confirmed && checked ? checked.value : null);
+    pickResolve = null;
+}
+
 async function permanentDeleteUser(u, btn) {
     if (!confirm("Permanently delete " + u.email + "? This cannot be undone.")) return;
     btn.disabled = true;
     try {
-        const res = await authFetch(HARD_DELETE_URL.replace(/0\/hard-delete\/$/, u.id + "/hard-delete/"), {
-            method: "DELETE",
-        });
-        const json = await res.json().catch(() => ({}));
+        const url = HARD_DELETE_URL.replace(/0\/hard-delete\/$/, u.id + "/hard-delete/");
+        let res = await authFetch(url, { method: "DELETE" });
+        let json = await res.json().catch(() => ({}));
+        if (res.status === 409 && json.data && json.data.requires_child_selection) {
+            const childId = await pickReplacementParent(u.email, json.data.children);
+            if (!childId) { btn.disabled = false; return; }
+            res = await authFetch(url + "?promote_child_id=" + encodeURIComponent(childId), { method: "DELETE" });
+            json = await res.json().catch(() => ({}));
+        }
         if (!res.ok) {
             showToast((json.message || json.detail || "Unable to delete user.") + " (HTTP " + res.status + ")");
             btn.disabled = false;
@@ -286,8 +317,14 @@ async function toggleUserActive(u, cb) {
         ? RESTORE_URL.replace(/0\/restore\/$/, u.id + "/restore/")
         : SOFT_DELETE_URL.replace(/0\/soft-delete\/$/, u.id + "/soft-delete/");
     try {
-        const res = await authFetch(url, { method: "PATCH" });
-        const json = await res.json().catch(() => ({}));
+        let res = await authFetch(url, { method: "PATCH" });
+        let json = await res.json().catch(() => ({}));
+        if (res.status === 409 && json.data && json.data.requires_child_selection) {
+            const childId = await pickReplacementParent(u.email, json.data.children);
+            if (!childId) { cb.checked = !restoring; cb.disabled = false; return; }
+            res = await authFetch(url + "?promote_child_id=" + encodeURIComponent(childId), { method: "PATCH" });
+            json = await res.json().catch(() => ({}));
+        }
         if (!res.ok) {
             showToast((json.message || json.detail || "Unable to update user.") + " (HTTP " + res.status + ")");
             cb.checked = !restoring;
@@ -537,6 +574,17 @@ async function loadUsers(url = currentUrl) {
         </form>
     </div>
 </div>
+<div id="pick-modal" class="modal-backdrop" hidden onclick="if (event.target === this) closePick(false)">
+    <div class="modal-box">
+        <div class="modal-head">
+            <h2>Choose New Parent User</h2>
+            <button type="button" class="modal-close" onclick="closePick(false)" aria-label="Close">&times;</button>
+        </div>
+        <p class="modal-sub"><b id="pick-parent-name"></b> is a parent user. Select which child user should be converted into the parent user.</p>
+        <div id="pick-list"></div>
+        <button type="button" class="btn-add" onclick="closePick(true)">Convert &amp; Continue</button>
+    </div>
+</div>
 <div id="pw-modal" class="modal-backdrop" hidden onclick="if (event.target === this) closeSetPassword()">
     <div class="modal-box">
         <div class="modal-head">
@@ -647,6 +695,7 @@ async function loadUsers(url = currentUrl) {
 .filter-bar { position: relative; }
 .filter-bar .action-btn { position: absolute; top: 12px; right: 18px; margin: 0; padding: 6px 16px; border-color: #b42318; color: #b42318; background: #fff; }
 .filter-bar .action-btn:hover:not(:disabled) { background: linear-gradient(135deg, #ef4444, #b42318); border-color: transparent; color: #fff; }
+.pick-row { display: block; padding: 8px 4px; cursor: pointer; }
 .modal-sub { margin: 0 0 14px; color: #52606d; font-size: .85rem; }
 .pw-wrap { position: relative; display: block; }
 .pw-wrap input { width: 100%; box-sizing: border-box; padding-right: 38px; }

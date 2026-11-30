@@ -219,3 +219,75 @@ class LicenseValidityMiddlewareTests(TestCase):
         self.dealer.save()
         for u in (self.admin, self.parent, self.child):
             self.assertEqual(self.status(u), 403, u.role)
+
+
+class SingleParentUserTests(TestCase):
+    """A user admin may own only one parent user."""
+
+    def _payload(self, email, role):
+        return {"email": email, "password": "pw12345!x", "password_confirm": "pw12345!x", "role": role}
+
+    def test_second_parent_rejected_child_allowed(self):
+        from rest_framework.exceptions import ValidationError
+        from apps.core.serializers.auth import UserRegisterSerializer
+
+        admin = make_user("ua@x.com", CustomUser.Role.USER_ADMIN, created_by=None)
+        profile = admin.user_profile
+        profile.parent_user_count = 5
+        profile.child_user_count = 5
+        profile.save()
+
+        def create(email, role):
+            s = UserRegisterSerializer(data=self._payload(email, role), context={"request": request_for(admin)})
+            s.is_valid(raise_exception=True)
+            return s.save()
+
+        create("p1@x.com", "parent_user")
+        with self.assertRaises(ValidationError):
+            create("p2@x.com", "parent_user")
+        create("c1@x.com", "child_user")
+
+
+class PromoteChildOnParentRemovalTests(TestCase):
+
+    def setUp(self):
+        self.admin = make_user("ua2@x.com", CustomUser.Role.USER_ADMIN)
+        kw = dict(created_by=self.admin, user_admin=self.admin)
+        self.parent = make_user("pp@x.com", CustomUser.Role.PARENT_USER, **kw)
+        self.c1 = make_user("c1@x.com", CustomUser.Role.CHILD_USER, **kw)
+        self.c2 = make_user("c2@x.com", CustomUser.Role.CHILD_USER, **kw)
+
+    def test_candidates_are_active_children(self):
+        from apps.core.services.users import promotion_candidates
+        self.c2.is_active = False
+        self.c2.save()
+        self.assertEqual(list(promotion_candidates(self.parent)), [self.c1])
+
+    def test_chosen_child_promoted(self):
+        from apps.core.services.users import promote_child_to_parent
+        promoted = promote_child_to_parent(self.c2.pk, self.admin.pk, self.parent.pk)
+        self.assertEqual(promoted, self.c2)
+        self.c1.refresh_from_db(); self.c2.refresh_from_db()
+        self.assertEqual(self.c2.role, CustomUser.Role.PARENT_USER)
+        self.assertEqual(self.c1.role, CustomUser.Role.CHILD_USER)
+
+    def test_other_admins_child_rejected(self):
+        from apps.core.services.users import promote_child_to_parent
+        other = make_user("ua3@x.com", CustomUser.Role.USER_ADMIN)
+        stranger = make_user("s@x.com", CustomUser.Role.CHILD_USER, created_by=other, user_admin=other)
+        self.assertIsNone(promote_child_to_parent(stranger.pk, self.admin.pk))
+
+    def test_view_asks_then_deletes(self):
+        from rest_framework.test import APIClient
+        from django.urls import reverse
+        c = APIClient(); c.force_authenticate(self.admin)
+        url = reverse("user_hard_delete", args=[self.parent.pk])
+        r = c.delete(url)
+        self.assertEqual(r.status_code, 409)
+        self.assertTrue(r.json()["data"]["requires_child_selection"])
+        self.assertEqual(len(r.json()["data"]["children"]), 2)
+        self.assertTrue(CustomUser.objects.filter(pk=self.parent.pk).exists())
+        r = c.delete(url + f"?promote_child_id={self.c2.pk}")
+        self.assertEqual(r.status_code, 200)
+        self.c2.refresh_from_db()
+        self.assertEqual(self.c2.role, CustomUser.Role.PARENT_USER)

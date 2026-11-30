@@ -7,6 +7,10 @@ services:
       - "8085:8081"
     env_file:
       - .env
+    # run as the host user so files in ./logs stay writable from the host too
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - ./logs:/app/logs
     environment:
       CELERY_BROKER_URL: redis://redis:6379/0
     depends_on:

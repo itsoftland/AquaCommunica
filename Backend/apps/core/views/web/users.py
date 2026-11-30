@@ -7,7 +7,11 @@ from rest_framework import status
 
 from ...permissions import CanDeleteUser
 from ...services.get_usr_profile import get_user
-from ...services.users import user_list
+from ...services.users import (
+    promote_child_to_parent,
+    promotion_candidates,
+    user_list,
+)
 from ...models.customuser import CustomUser
 from ...serializers.users import (
     AdminSetPasswordSerializer,
@@ -23,6 +27,39 @@ from ...pagination import CustomPagination
 action_log = logging.getLogger('aquacommunica.action.log')
 
 
+def choose_replacement_parent(request, user):
+    """Resolve which child replaces a parent user being removed.
+
+    Returns ``(child_id, error_response)``. When the parent has candidate
+    children and none was chosen (``promote_child_id`` query param / body),
+    ``error_response`` asks the client to pick one (HTTP 409).
+    """
+
+    candidates = promotion_candidates(user)
+    if not candidates.exists():
+        return None, None
+
+    chosen = request.query_params.get("promote_child_id") or request.data.get("promote_child_id")
+
+    if not chosen:
+        return None, error_response(
+            "Select which child user should become the parent user.",
+            data={
+                "requires_child_selection": True,
+                "children": [{"id": c.id, "email": c.email} for c in candidates],
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    if not candidates.filter(pk=chosen).exists():
+        return None, error_response(
+            "Selected user is not an active child user of this user admin.",
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    return int(chosen), None
+
+
 class PermanentUserDelete(APIView):
 
     permission_classes = [IsAuthenticated, CanDeleteUser, ]
@@ -34,9 +71,18 @@ class PermanentUserDelete(APIView):
 
             self.check_object_permissions(request, user)
 
+            child_id, ask = choose_replacement_parent(request, user)
+            if ask:
+                return ask
+
             deleted_email = user.email
             deleted_role = user.role
+            deleted_user_admin_id = user.user_admin_id
             user.delete()
+
+            promoted = None
+            if child_id:
+                promoted = promote_child_to_parent(child_id, deleted_user_admin_id, pk)
 
             record_audit(
                 request,
@@ -44,6 +90,9 @@ class PermanentUserDelete(APIView):
                 user=request.user,
                 description=f"User {deleted_email} (id={pk}) permanently deleted",
                 old_values={"id": pk, "email": deleted_email, "role": deleted_role},
+                new_values=(
+                    {"promoted_to_parent": promoted.email} if promoted else None
+                ),
             )
 
             action_log.info(
@@ -91,6 +140,10 @@ class SoftDeleteUser(APIView):
 
         self.check_object_permissions(request, user)
 
+        child_id, ask = choose_replacement_parent(request, user)
+        if ask:
+            return ask
+
         user.is_active = False
         user.save(update_fields=["is_active"])
 
@@ -103,6 +156,13 @@ class SoftDeleteUser(APIView):
             profile = user.dealer_profile
             profile.is_profile_active = False
             profile.save(update_fields=["is_profile_active"])
+
+        if child_id:
+            promoted = promote_child_to_parent(child_id, user.user_admin_id, user.pk)
+            if promoted:
+                action_log.info(
+                    f"Parent {user.email} deactivated; promoted {promoted.email}"
+                )
 
         record_audit(
             request,

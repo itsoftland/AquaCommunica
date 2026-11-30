@@ -284,8 +284,16 @@ class UserRegisterSerializer(serializers.ModelSerializer):
                     child_user=Count(Case(When(role=CustomUser.Role.CHILD_USER,  then=1), output_field=IntegerField()))
                 )
 
+            # Only one parent user is allowed under a user admin, whatever
+            # the license allows.
+            active_parents = CustomUser.objects.filter(
+                user_admin=user_admin,
+                role=CustomUser.Role.PARENT_USER,
+                is_active=True,
+            ).count()
             available_parent_user = (
-                profile.parent_user_count - stats["parent_user"]
+                min(profile.parent_user_count, CustomUser.MAX_PARENT_USERS_PER_ADMIN)
+                - active_parents
             )
 
             available_child_user = (
@@ -296,10 +304,16 @@ class UserRegisterSerializer(serializers.ModelSerializer):
 
             if role == "parent_user":
                 if available_parent_user < 1:
+                    log_auth.warning(
+                        "Registration fail - parent user limit reached | user_admin=%s",
+                        user_admin.id,
+                    )
                     raise serializers.ValidationError({
                         "role": (
-                            f"No parent user slots available. "
-                            f"Available count: {available_parent_user}."
+                            "Only one parent user is allowed under a user admin."
+                            if active_parents >= CustomUser.MAX_PARENT_USERS_PER_ADMIN
+                            else f"No parent user slots available. "
+                                 f"Available count: {max(available_parent_user, 0)}."
                         )
                     })
 

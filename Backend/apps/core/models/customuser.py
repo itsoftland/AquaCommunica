@@ -19,6 +19,9 @@ class CustomUser(AbstractUser):
         PARENT_USER = "parent_user", "Parent User"
         CHILD_USER = "child_user", "Child User"
 
+    # A user admin may own at most this many parent users.
+    MAX_PARENT_USERS_PER_ADMIN = 1
+
     username = None
 
     email = models.EmailField(

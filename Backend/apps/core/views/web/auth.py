@@ -453,7 +453,9 @@ class DashboardView(APIView):
 
             total_license_unit = profile.total_licence_unit
             total_users_slot_available = profile.total_user_count
-            total_parent_user_slot_available = profile.parent_user_count
+            total_parent_user_slot_available = min(
+                profile.parent_user_count, CustomUser.MAX_PARENT_USERS_PER_ADMIN
+            )
             total_child_user_slot_available = profile.child_user_count
             total_device_slot_available = profile.total_device_count
             validity_date = profile.validity_to_date
