@@ -13,15 +13,15 @@ Role = CustomUser.Role
 
 
 class LicenseValidityMiddleware:
-    """Block API calls from user_admin, parent_user, child_user and dealer
+    """Block API calls from parent_user, child_user and dealer
     accounts whose license profile is missing, inactive or expired.
 
-    - user_admin           -> own ``user_profile``
-    - parent_user / child  -> their user admin's ``user_profile``
+    - parent_user          -> own ``user_profile``
+    - child_user           -> their parent user's ``user_profile``
     - dealer               -> own ``dealer_profile``
 
-    Other roles (superadmin, executive, production) are never checked. Requests
-    without a valid bearer token are passed through so DRF can answer them.
+    Other roles (superadmin, executive, production, technician) are never checked.
+    Requests without a valid bearer token are passed through so DRF can answer them.
     Login, token refresh and logout stay open so a blocked user can still sign
     out (login applies the same checks itself).
     """
@@ -53,10 +53,10 @@ class LicenseValidityMiddleware:
 
         if user.role == Role.DEALER:
             owner, attr, label = user, "dealer_profile", "dealer"
-        elif user.role == Role.USER_ADMIN:
-            owner, attr, label = user, "user_profile", "user admin"
-        elif user.role in (Role.PARENT_USER, Role.CHILD_USER):
-            owner, attr, label = user.user_admin, "user_profile", "user admin"
+        elif user.role == Role.PARENT_USER:
+            owner, attr, label = user, "user_profile", "parent user"
+        elif user.role == Role.CHILD_USER:
+            owner, attr, label = user.parent_profile, "user_profile", "parent user"
         else:
             return None
 

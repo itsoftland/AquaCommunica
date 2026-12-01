@@ -22,6 +22,7 @@ urlpatterns = [
 
     #user urls
     path('user/<int:pk>/hard-delete/', users.PermanentUserDelete.as_view(), name="user_hard_delete"),
+    path('user/<int:pk>/promote-to-parent/', users.PromoteChildUser.as_view(), name="user_promote_child"),
     path('user/<int:pk>/soft-delete/', users.SoftDeleteUser.as_view(), name="user_soft_delete"),
     path('user/<int:pk>/restore/', users.RestoreUser.as_view(), name="user_restore"),
     path('user/<int:pk>/set-password/', users.AdminChangeUserPassword.as_view(), name="user_set_password"),
@@ -35,8 +36,6 @@ urlpatterns = [
 
     # device urls
     path('list-devices/', device.DeviceListingView.as_view(), name="devices_list"),
-    path('customer-device-assign/', device.AssignDevicetoCustomer.as_view(), name="customer_device_assign"),
-    path('dealer-device-assign/', device.AssignDevicetoDealer.as_view(), name="dealer_device_assign"),
 
     # audit logs (superadmin only)
     path('audit-logs/', audit.AuditLogListView.as_view(), name="audit_logs"),

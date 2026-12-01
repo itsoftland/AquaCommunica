@@ -251,43 +251,224 @@ class SingleParentUserTests(TestCase):
 class PromoteChildOnParentRemovalTests(TestCase):
 
     def setUp(self):
-        self.admin = make_user("ua2@x.com", CustomUser.Role.USER_ADMIN)
-        kw = dict(created_by=self.admin, user_admin=self.admin)
-        self.parent = make_user("pp@x.com", CustomUser.Role.PARENT_USER, **kw)
-        self.c1 = make_user("c1@x.com", CustomUser.Role.CHILD_USER, **kw)
-        self.c2 = make_user("c2@x.com", CustomUser.Role.CHILD_USER, **kw)
+        self.superadmin = make_user("sa-promote@x.com", CustomUser.Role.SUPERADMIN)
+        self.dealer = make_user(
+            "dealer-promote@x.com",
+            CustomUser.Role.DEALER,
+            created_by=self.superadmin,
+        )
+        self.parent = make_user(
+            "parent-promote@x.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.superadmin,
+            dealer=self.dealer,
+        )
+        self.c1 = make_user(
+            "child-one@x.com",
+            CustomUser.Role.CHILD_USER,
+            created_by=self.parent,
+            parent_profile=self.parent,
+        )
+        self.c2 = make_user(
+            "child-two@x.com",
+            CustomUser.Role.CHILD_USER,
+            created_by=self.parent,
+            parent_profile=self.parent,
+        )
+        self.profile = self.parent.user_profile
+        self.device = Devices.objects.create(
+            serial_number="PROMOTED-PARENT-DEVICE",
+            user_profile=self.profile,
+        )
 
-    def test_candidates_are_active_children(self):
+    def test_candidates_include_all_children(self):
         from apps.core.services.users import promotion_candidates
         self.c2.is_active = False
         self.c2.save()
-        self.assertEqual(list(promotion_candidates(self.parent)), [self.c1])
+        self.assertCountEqual(
+            list(promotion_candidates(self.parent)),
+            [self.c1, self.c2],
+        )
 
-    def test_chosen_child_promoted(self):
-        from apps.core.services.users import promote_child_to_parent
-        promoted = promote_child_to_parent(self.c2.pk, self.admin.pk, self.parent.pk)
-        self.assertEqual(promoted, self.c2)
-        self.c1.refresh_from_db(); self.c2.refresh_from_db()
-        self.assertEqual(self.c2.role, CustomUser.Role.PARENT_USER)
-        self.assertEqual(self.c1.role, CustomUser.Role.CHILD_USER)
-
-    def test_other_admins_child_rejected(self):
-        from apps.core.services.users import promote_child_to_parent
-        other = make_user("ua3@x.com", CustomUser.Role.USER_ADMIN)
-        stranger = make_user("s@x.com", CustomUser.Role.CHILD_USER, created_by=other, user_admin=other)
-        self.assertIsNone(promote_child_to_parent(stranger.pk, self.admin.pk))
-
-    def test_view_asks_then_deletes(self):
+    def test_superadmin_selects_child_and_parent_profile_moves_before_delete(self):
         from rest_framework.test import APIClient
         from django.urls import reverse
-        c = APIClient(); c.force_authenticate(self.admin)
+
+        client = APIClient()
+        client.force_authenticate(self.superadmin)
         url = reverse("user_hard_delete", args=[self.parent.pk])
-        r = c.delete(url)
-        self.assertEqual(r.status_code, 409)
-        self.assertTrue(r.json()["data"]["requires_child_selection"])
-        self.assertEqual(len(r.json()["data"]["children"]), 2)
+
+        response = client.delete(url)
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(response.json()["data"]["requires_child_selection"])
+        self.assertCountEqual(
+            [child["id"] for child in response.json()["data"]["children"]],
+            [self.c1.pk, self.c2.pk],
+        )
         self.assertTrue(CustomUser.objects.filter(pk=self.parent.pk).exists())
-        r = c.delete(url + f"?promote_child_id={self.c2.pk}")
-        self.assertEqual(r.status_code, 200)
+
+        response = client.delete(url + f"?promote_child_id={self.c2.pk}")
+        self.assertEqual(response.status_code, 200, response.content)
+
+        self.c1.refresh_from_db()
         self.c2.refresh_from_db()
+        self.profile.refresh_from_db()
+        self.device.refresh_from_db()
+
+        self.assertFalse(CustomUser.objects.filter(pk=self.parent.pk).exists())
         self.assertEqual(self.c2.role, CustomUser.Role.PARENT_USER)
+        self.assertIsNone(self.c2.parent_profile)
+        self.assertEqual(self.c2.created_by_id, self.superadmin.pk)
+        self.assertEqual(self.c2.dealer_id, self.dealer.pk)
+        self.assertEqual(self.c1.parent_profile_id, self.c2.pk)
+        self.assertEqual(self.profile.user_id, self.c2.pk)
+        self.assertEqual(self.device.user_profile_id, self.profile.pk)
+
+    def test_parent_promotes_child_and_is_demoted_under_new_parent(self):
+        from django.urls import reverse
+        from rest_framework.test import APIClient
+
+        self.profile.is_profile_active = True
+        self.profile.validity_to_date = timezone.localdate() + timedelta(days=30)
+        self.profile.save()
+
+        client = APIClient()
+        client.force_authenticate(self.parent)
+        response = client.post(reverse("user_promote_child", args=[self.c2.pk]))
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.parent.refresh_from_db()
+        self.c1.refresh_from_db()
+        self.c2.refresh_from_db()
+        self.profile.refresh_from_db()
+
+        self.assertEqual(self.c2.role, CustomUser.Role.PARENT_USER)
+        self.assertIsNone(self.c2.parent_profile)
+        self.assertEqual(self.parent.role, CustomUser.Role.CHILD_USER)
+        self.assertEqual(self.parent.parent_profile_id, self.c2.pk)
+        self.assertEqual(self.c1.parent_profile_id, self.c2.pk)
+        self.assertEqual(self.profile.user_id, self.c2.pk)
+
+
+class UserListingTests(TestCase):
+
+    def setUp(self):
+        self.superadmin = make_user("list-sa@example.com", CustomUser.Role.SUPERADMIN)
+        self.executive = make_user(
+            "list-exec@example.com",
+            CustomUser.Role.EXECUTIVE,
+            created_by=self.superadmin,
+        )
+        self.dealer = make_user(
+            "list-dealer@example.com",
+            CustomUser.Role.DEALER,
+            created_by=self.superadmin,
+        )
+        self.production = make_user(
+            "list-production@example.com",
+            CustomUser.Role.PRODUCTION,
+            created_by=self.superadmin,
+        )
+        self.technician = make_user(
+            "list-technician@example.com",
+            CustomUser.Role.TECHNICIAN,
+            created_by=self.superadmin,
+        )
+        self.admin_parent = make_user(
+            "list-parent-sa@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.superadmin,
+        )
+        self.executive_parent = make_user(
+            "list-parent-exec@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.executive,
+        )
+        self.dealer_parent = make_user(
+            "list-parent-dealer@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.dealer,
+        )
+        self.child = make_user(
+            "list-child@example.com",
+            CustomUser.Role.CHILD_USER,
+            created_by=self.admin_parent,
+            parent_profile=self.admin_parent,
+        )
+
+    def list_users_as(self, user):
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(user)
+        return client.get("/AQUACOMMUNICA/web/core/list-users/")
+
+    def test_superadmin_lists_current_roles_and_serializes_parent_profile(self):
+        response = self.list_users_as(self.superadmin)
+
+        self.assertEqual(response.status_code, 200, response.content)
+        results = response.json()["data"]["results"]
+        self.assertEqual(
+            {item["id"] for item in results},
+            {
+                self.executive.id,
+                self.dealer.id,
+                self.production.id,
+                self.technician.id,
+                self.admin_parent.id,
+            },
+        )
+        parent_result = next(
+            item for item in results if item["id"] == self.admin_parent.id
+        )
+        self.assertIsNone(parent_result["parent_profile"])
+
+    def test_executive_dealer_and_parent_list_their_related_users(self):
+        executive_response = self.list_users_as(self.executive)
+        dealer_response = self.list_users_as(self.dealer)
+        parent_response = self.list_users_as(self.admin_parent)
+
+        self.assertEqual(executive_response.status_code, 200, executive_response.content)
+        self.assertEqual(dealer_response.status_code, 200, dealer_response.content)
+        self.assertEqual(parent_response.status_code, 200, parent_response.content)
+        self.assertEqual(
+            [item["id"] for item in executive_response.json()["data"]["results"]],
+            [self.executive_parent.id],
+        )
+        self.assertEqual(
+            [item["id"] for item in dealer_response.json()["data"]["results"]],
+            [self.dealer_parent.id],
+        )
+        self.assertEqual(
+            [item["id"] for item in parent_response.json()["data"]["results"]],
+            [self.child.id],
+        )
+
+
+class ParentUserDeviceListingTests(TestCase):
+
+    def setUp(self):
+        self.parent = make_user("device-parent@example.com", CustomUser.Role.PARENT_USER)
+        self.other_parent = make_user(
+            "device-other-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+        )
+        self.device = Devices.objects.create(
+            serial_number="PARENT-DEVICE-1",
+            user_profile=self.parent.user_profile,
+            allocation_status="assigned_to_customer",
+            is_active=True,
+        )
+        self.other_device = Devices.objects.create(
+            serial_number="PARENT-DEVICE-2",
+            user_profile=self.other_parent.user_profile,
+            allocation_status="assigned_to_customer",
+            is_active=True,
+        )
+
+    def test_parent_user_can_list_their_devices_only(self):
+        from apps.core.services.devices import get_all_devices
+
+        devices = get_all_devices(request_for(self.parent))
+
+        self.assertEqual(list(devices), [self.device])

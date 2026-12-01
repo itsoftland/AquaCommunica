@@ -23,11 +23,11 @@ MAX_GATEWAY_CONNECTIONS   = 4   # transmitters OR repeaters (not mixed) per gate
 
 
 def get_owner_profile(user):
-    """Profile that owns the tanks: the user's own (admin) or their admin's (parent)."""
-    if user.role == CustomUser.Role.USER_ADMIN:
-        return user.user_profile
-    if user.user_admin_id:
-        return user.user_admin.user_profile
+    """Return the tank owner's profile for a parent or child user."""
+    if user.role == CustomUser.Role.PARENT_USER:
+        return getattr(user, "user_profile", None)
+    if user.role == CustomUser.Role.CHILD_USER and user.parent_profile_id:
+        return getattr(user.parent_profile, "user_profile", None)
     return None
 
 

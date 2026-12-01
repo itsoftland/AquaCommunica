@@ -4,8 +4,8 @@
 {% block content %}
 <style id="auth-guard-style">body { visibility: hidden; }</style>
 <script>
-const TANK_ROLES = ["user_admin", "parent_user", "child_user"];
-const ADD_ROLES = ["user_admin", "parent_user"];
+const TANK_ROLES = ["parent_user", "child_user"];
+const ADD_ROLES = ["parent_user"];
 let canToggle = false;
 const authHdr = () => ({ "Authorization": "Bearer " + localStorage.getItem("access_token") });
 

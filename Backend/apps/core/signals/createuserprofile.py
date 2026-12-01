@@ -26,7 +26,7 @@ def create_user_profile(sender, instance, created, **kwargs):
 
         created_by_instance = instance.created_by
         
-        if instance.role == CustomUser.Role.USER_ADMIN:
+        if instance.role == CustomUser.Role.PARENT_USER:
 
             dealer_instance = instance.dealer
 

@@ -130,7 +130,7 @@ class CustomUserListSerializer(serializers.ModelSerializer):
             'dealer',
             'dealer_email',
             'client_type',
-            'user_admin',
+            'parent_profile',
             'created_by',
             'created_by_email',
             'is_active',

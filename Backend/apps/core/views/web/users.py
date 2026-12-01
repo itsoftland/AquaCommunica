@@ -4,6 +4,7 @@ import logging
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import status
+from django.db import transaction
 
 from ...permissions import CanDeleteUser
 from ...services.get_usr_profile import get_user
@@ -13,6 +14,7 @@ from ...services.users import (
     user_list,
 )
 from ...models.customuser import CustomUser
+from ...models.profiles import UserProfile
 from ...serializers.users import (
     AdminSetPasswordSerializer,
     ChangePasswordSerializer,
@@ -53,7 +55,7 @@ def choose_replacement_parent(request, user):
 
     if not candidates.filter(pk=chosen).exists():
         return None, error_response(
-            "Selected user is not an active child user of this user admin.",
+            "Selected user is not a child of this parent user.",
             status=status.HTTP_400_BAD_REQUEST,
         )
 
@@ -67,33 +69,45 @@ class PermanentUserDelete(APIView):
     def delete(self, request, pk):
 
         try:
-            user = get_user(pk)
+            with transaction.atomic():
+                user = CustomUser.objects.select_for_update().get(pk=pk)
 
-            self.check_object_permissions(request, user)
+                self.check_object_permissions(request, user)
 
-            child_id, ask = choose_replacement_parent(request, user)
-            if ask:
-                return ask
+                child_id, ask = choose_replacement_parent(request, user)
+                if ask:
+                    return ask
 
-            deleted_email = user.email
-            deleted_role = user.role
-            deleted_user_admin_id = user.user_admin_id
-            user.delete()
+                promoted = None
+                if child_id:
+                    promoted = promote_child_to_parent(child_id, user.pk)
+                    if promoted is None:
+                        return error_response(
+                            "The selected child is no longer available. Refresh and try again.",
+                            status=status.HTTP_409_CONFLICT,
+                        )
 
-            promoted = None
-            if child_id:
-                promoted = promote_child_to_parent(child_id, deleted_user_admin_id, pk)
+                deleted_email = user.email
+                deleted_role = user.role
+                user.delete()
 
-            record_audit(
-                request,
-                AuditLog.Action.DELETE,
-                user=request.user,
-                description=f"User {deleted_email} (id={pk}) permanently deleted",
-                old_values={"id": pk, "email": deleted_email, "role": deleted_role},
-                new_values=(
-                    {"promoted_to_parent": promoted.email} if promoted else None
-                ),
-            )
+                record_audit(
+                    request,
+                    AuditLog.Action.DELETE,
+                    user=request.user,
+                    description=f"User {deleted_email} (id={pk}) permanently deleted",
+                    old_values={"id": pk, "email": deleted_email, "role": deleted_role},
+                    new_values=(
+                        {
+                            "promoted_to_parent": {
+                                "id": promoted.id,
+                                "email": promoted.email,
+                            }
+                        }
+                        if promoted
+                        else None
+                    ),
+                )
 
             action_log.info(
                 f"User permanently deleted: id={pk}, email={deleted_email}, "
@@ -101,7 +115,7 @@ class PermanentUserDelete(APIView):
             )
 
             return success_response(
-                f"User permanently deleted successfully.",
+                "User permanently deleted successfully.",
                 status=status.HTTP_200_OK,
             )
 
@@ -116,6 +130,92 @@ class PermanentUserDelete(APIView):
                 f"User with ID = {pk} not found",
                 status=status.HTTP_404_NOT_FOUND,
             )
+        except UserProfile.DoesNotExist:
+            action_log.exception(
+                "Permanent delete failed, parent user profile missing: id=%s",
+                pk,
+            )
+            return error_response(
+                "Parent user profile could not be transferred. The user was not deleted.",
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+
+class PromoteChildUser(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        parent = request.user
+        if parent.role != CustomUser.Role.PARENT_USER:
+            return error_response(
+                "Only a parent user can promote one of their child users.",
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        try:
+            promoted = promote_child_to_parent(
+                pk,
+                parent.pk,
+                demote_parent=True,
+            )
+        except UserProfile.DoesNotExist:
+            action_log.exception(
+                "Child promotion failed, parent user profile missing: id=%s",
+                parent.pk,
+            )
+            return error_response(
+                "Parent user profile could not be transferred. No roles were changed.",
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        if promoted is None:
+            return error_response(
+                "The selected user is not one of your child users.",
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        record_audit(
+            request,
+            AuditLog.Action.UPDATE,
+            user=parent,
+            instance=promoted,
+            description=f"Child user {promoted.email} promoted to parent user",
+            old_values={
+                "role": CustomUser.Role.CHILD_USER,
+                "parent_profile": parent.pk,
+            },
+            new_values={
+                "role": CustomUser.Role.PARENT_USER,
+                "parent_profile": None,
+            },
+        )
+        record_audit(
+            request,
+            AuditLog.Action.UPDATE,
+            user=parent,
+            instance=parent,
+            description=f"Parent user {parent.email} demoted to child user",
+            old_values={
+                "role": CustomUser.Role.PARENT_USER,
+                "parent_profile": None,
+            },
+            new_values={
+                "role": CustomUser.Role.CHILD_USER,
+                "parent_profile": promoted.pk,
+            },
+        )
+
+        return success_response(
+            "Child user promoted successfully. Your account is now a child user.",
+            data={
+                "promoted_user_id": promoted.pk,
+                "demoted_user_id": parent.pk,
+                "parent_profile": promoted.pk,
+                "current_user_role": CustomUser.Role.CHILD_USER,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class SoftDeleteUser(APIView):
@@ -140,29 +240,19 @@ class SoftDeleteUser(APIView):
 
         self.check_object_permissions(request, user)
 
-        child_id, ask = choose_replacement_parent(request, user)
-        if ask:
-            return ask
-
         user.is_active = False
         user.save(update_fields=["is_active"])
 
-        if user.role == "user_admin":
-            profile = user.user_profile
-            profile.is_profile_active = False
-            profile.save(update_fields=["is_profile_active"])
+        if user.role == CustomUser.Role.PARENT_USER:
+            profile = getattr(user, "user_profile", None)
+            if profile:
+                profile.is_profile_active = False
+                profile.save(update_fields=["is_profile_active"])
 
         if user.role == "dealer":
             profile = user.dealer_profile
             profile.is_profile_active = False
             profile.save(update_fields=["is_profile_active"])
-
-        if child_id:
-            promoted = promote_child_to_parent(child_id, user.user_admin_id, user.pk)
-            if promoted:
-                action_log.info(
-                    f"Parent {user.email} deactivated; promoted {promoted.email}"
-                )
 
         record_audit(
             request,
@@ -217,10 +307,11 @@ class RestoreUser(APIView):
         user.is_active = True
         user.save(update_fields=["is_active"])
 
-        if user.role == "user_admin":
-            profile = user.user_profile
-            profile.is_profile_active = True
-            profile.save(update_fields=["is_profile_active"])
+        if user.role == CustomUser.Role.PARENT_USER:
+            profile = getattr(user, "user_profile", None)
+            if profile:
+                profile.is_profile_active = True
+                profile.save(update_fields=["is_profile_active"])
 
         if user.role == "dealer":
             profile = user.dealer_profile

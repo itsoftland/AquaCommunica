@@ -263,12 +263,12 @@ try {
     if (["superadmin", "dealer", "executive"].includes(user.role)) {
         document.getElementById("customer-link").hidden = false;
     }
-    if (["superadmin", "user_admin", "executive", "dealer"].includes(user.role)) {
+    if (["superadmin", "executive", "dealer", "parent_user"].includes(user.role)) {
         document.getElementById("user-link").hidden = false;
         document.getElementById("device-link").hidden = false;
         document.getElementById("manage-label").hidden = false;
     }
-    if (["user_admin", "parent_user", "child_user"].includes(user.role)) {
+    if (["parent_user", "child_user"].includes(user.role)) {
         document.getElementById("tank-link").hidden = false;
         document.getElementById("manage-label").hidden = false;
     }

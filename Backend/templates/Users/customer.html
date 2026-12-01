@@ -334,7 +334,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     email: f.email.value.trim(),
                     password: f.password.value,
                     password_confirm: f.password_confirm.value,
-                    role: "user_admin",
+                    role: "parent_user",
                 }),
             });
             const json = await res.json().catch(() => ({}));

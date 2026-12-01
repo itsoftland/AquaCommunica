@@ -2,6 +2,8 @@
 {% block title %}Users | AquaCommunica{% endblock %}
 
 {% block content %}
+{% load static %}
+<script src="{% static 'js/india-districts.js' %}"></script>
 <style id="auth-guard-style">body { visibility: hidden; }</style>
 <script>
 (async () => {
@@ -33,8 +35,8 @@
         }
         if (!res.ok) return toLogin();
         const body = await res.json();
-        // only super admins, dealers, user admins and executives may view this page
-        if (!["superadmin", "dealer", "user_admin", "executive"].includes(body.data.user.role)) {
+        // Only roles allowed to create users may view this page.
+        if (!["superadmin", "dealer", "parent_user", "executive"].includes(body.data.user.role)) {
             return window.location.replace("{% url 'dashboard' %}");
         }
     } catch (_) {
@@ -67,6 +69,7 @@ async function authFetch(url, opts = {}) {
 const SOFT_DELETE_URL = "{% url 'user_soft_delete' 0 %}";
 const RESTORE_URL = "{% url 'user_restore' 0 %}";
 const HARD_DELETE_URL = "{% url 'user_hard_delete' 0 %}";
+const PROMOTE_CHILD_URL = "{% url 'user_promote_child' 0 %}";
 const SET_PASSWORD_URL = "{% url 'user_set_password' 0 %}";
 let pwUser = null;
 
@@ -129,10 +132,16 @@ document.addEventListener("DOMContentLoaded", () => {
 
 const CREATE_USER_URL = "{% url 'user_registration' %}";
 const ROLES_BY_CREATOR = {
-    superadmin: [["executive", "Executive"], ["dealer", "Dealer"], ["production", "Production"], ["user_admin", "User Admin"]],
-    executive: [["user_admin", "User Admin"]],
-    dealer: [["user_admin", "User Admin"]],
-    user_admin: [["parent_user", "Parent User"], ["child_user", "Child User"]],
+    superadmin: [
+        ["executive", "Executive"],
+        ["dealer", "Dealer"],
+        ["production", "Production"],
+        ["parent_user", "Parent User"],
+        ["technician", "Technician"],
+    ],
+    executive: [["parent_user", "Parent User"]],
+    dealer: [["parent_user", "Parent User"]],
+    parent_user: [["child_user", "Child User"]],
 };
 
 function flattenErrors(v) {
@@ -154,10 +163,33 @@ function openAddUser() {
         select.add(new Option(label, value));
     }
     document.getElementById("add-form").reset();
+    fillExecutiveDistricts();
+    updateExecutiveFields();
     document.getElementById("add-error").textContent = "";
     checkAddPw();
     document.getElementById("add-modal").hidden = false;
     setTimeout(() => document.querySelector("#add-form [name=email]").focus(), 0);
+}
+function updateExecutiveFields() {
+    const isExecutive = document.getElementById("add-role").value === "executive";
+    for (const name of ["state", "district"]) {
+        const field = document.getElementById(`add-${name}-field`);
+        const input = document.querySelector(`#add-form [name="${name}"]`);
+        field.hidden = !isExecutive;
+        input.required = isExecutive;
+        if (!isExecutive) input.value = "";
+    }
+    if (!isExecutive) fillExecutiveDistricts();
+}
+function fillExecutiveDistricts() {
+    const form = document.getElementById("add-form");
+    const state = form.elements.state;
+    const district = form.elements.district;
+    const districts = INDIA_DISTRICTS[state.value] || [];
+    district.textContent = "";
+    district.add(new Option(state.value ? "Select District" : "Select State first", ""));
+    districts.forEach((name) => district.add(new Option(name, name)));
+    district.disabled = !state.value;
 }
 function togglePw(btn) {
     const input = btn.parentElement.querySelector("input");
@@ -181,7 +213,12 @@ function closeAddUser() { document.getElementById("add-modal").hidden = true; }
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAddUser(); });
 
 document.addEventListener("DOMContentLoaded", () => {
-    document.getElementById("add-form").addEventListener("submit", async (e) => {
+    const addForm = document.getElementById("add-form");
+    const stateSelect = addForm.elements.state;
+    INDIAN_STATES.forEach((name) => stateSelect.add(new Option(name, name)));
+    stateSelect.addEventListener("change", () => fillExecutiveDistricts());
+    document.getElementById("add-role").addEventListener("change", updateExecutiveFields);
+    addForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const f = e.target;
         const err = document.getElementById("add-error");
@@ -192,15 +229,20 @@ document.addEventListener("DOMContentLoaded", () => {
         submit.disabled = true;
         submit.textContent = "Creating\u2026";
         try {
+            const userData = {
+                email: f.email.value.trim(),
+                role: f.role.value,
+                password: f.password.value,
+                password_confirm: f.password_confirm.value,
+            };
+            if (f.role.value === "executive") {
+                userData.state = f.state.value.trim();
+                userData.district = f.district.value.trim();
+            }
             const res = await authFetch(CREATE_USER_URL, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    email: f.email.value.trim(),
-                    role: f.role.value,
-                    password: f.password.value,
-                    password_confirm: f.password_confirm.value,
-                }),
+                body: JSON.stringify(userData),
             });
             const json = await res.json().catch(() => ({}));
             if (!res.ok) {
@@ -303,6 +345,31 @@ async function permanentDeleteUser(u, btn) {
     }
 }
 
+async function promoteChildToParent(u, btn) {
+    if (!confirm("Promote " + u.email + " to Parent User? Your account will become a Child User.")) return;
+    btn.disabled = true;
+    try {
+        const url = PROMOTE_CHILD_URL.replace(/0\/promote-to-parent\/$/, u.id + "/promote-to-parent/");
+        const res = await authFetch(url, { method: "POST" });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            showToast((json.message || json.detail || "Unable to promote child user.") + " (HTTP " + res.status + ")");
+            return;
+        }
+
+        let sessionUser = {};
+        try { sessionUser = JSON.parse(localStorage.getItem("user") || "{}"); } catch (_) {}
+        sessionUser.role = json.data.current_user_role;
+        sessionUser.parent_profile = json.data.parent_profile;
+        localStorage.setItem("user", JSON.stringify(sessionUser));
+        window.location.replace("{% url 'dashboard' %}");
+    } catch (_) {
+        showToast("Network error. Please try again.");
+    } finally {
+        btn.disabled = false;
+    }
+}
+
 async function toggleUserActive(u, cb) {
     const restoring = cb.checked;
     const msg = restoring
@@ -340,12 +407,21 @@ async function toggleUserActive(u, cb) {
 }
 
 const LIST_URL = "{% url 'users_list' %}";
+const CURRENT_USER_ROLE = (() => {
+    try { return JSON.parse(localStorage.getItem("user") || "{}").role || ""; } catch (_) { return ""; }
+})();
+const HIDE_CLIENT_TYPE = (() => {
+    try { return JSON.parse(localStorage.getItem("user") || "{}").role === "parent_user"; } catch (_) { return false; }
+})();
+const VISIBLE_USER_COLUMNS = HIDE_CLIENT_TYPE ? 9 : 10;
 let currentUrl = LIST_URL;
 let prevUrl = null, nextUrl = null, pageSize = 0;
 
 document.addEventListener("DOMContentLoaded", () => {
     let me = {};
     try { me = JSON.parse(localStorage.getItem("user") || "{}"); } catch (_) {}
+    document.getElementById("client-type-header").hidden = HIDE_CLIENT_TYPE;
+    document.querySelector("#user-body td").colSpan = VISIBLE_USER_COLUMNS;
     const select = document.getElementById("f-role");
     for (const [value, label] of (ROLES_BY_CREATOR[me.role] || [])) {
         select.add(new Option(label, value));
@@ -369,7 +445,7 @@ function clearFilters() {
 
 async function loadUsers(url = currentUrl) {
     const body = document.getElementById("user-body");
-    const cols = 10;
+    const cols = VISIBLE_USER_COLUMNS;
     document.getElementById("user-table").classList.add("is-loading");
     const message = (text) => {
         document.getElementById("user-table").classList.remove("is-loading");
@@ -426,12 +502,13 @@ async function loadUsers(url = currentUrl) {
             u.is_active ? "Active" : "Inactive",
             fmtDate(u.created_at),
             null,
-        ].forEach(v => {
+        ].forEach((v, index) => {
             const td = document.createElement("td");
             td.textContent = (v === null || v === undefined || v === "") ? "-" : v;
+            if (index === 4) td.hidden = HIDE_CLIENT_TYPE;
             tr.appendChild(td);
         });
-        // verified badge (6) and status toggle (7)
+        // verified badge (6) and status (7)
         const vCell = tr.children[6];
         const badge = document.createElement("span");
         badge.className = "badge " + (u.is_verified ? "badge-green" : "badge-red");
@@ -441,39 +518,56 @@ async function loadUsers(url = currentUrl) {
 
         const sCell = tr.children[7];
         sCell.textContent = "";
-        const sw = document.createElement("label");
-        sw.className = "switch";
-        sw.title = u.is_active ? "Active - switch off to soft delete" : "Inactive - switch on to restore";
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.checked = !!u.is_active;
-                cb.setAttribute("aria-label", "Active status for " + u.email);
-        const track = document.createElement("span");
-        track.className = "slider";
-        sw.append(cb, track);
-        const txt = document.createElement("span");
-        txt.className = "switch-text";
-        txt.textContent = u.is_active ? "Active" : "Inactive";
-        cb.addEventListener("change", () => toggleUserActive(u, cb));
-        sCell.append(sw, txt);
+        if (CURRENT_USER_ROLE === "parent_user") {
+            sCell.textContent = u.is_active ? "Active" : "Inactive";
+        } else {
+            const sw = document.createElement("label");
+            sw.className = "switch";
+            sw.title = u.is_active ? "Active - switch off to soft delete" : "Inactive - switch on to restore";
+            const cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.checked = !!u.is_active;
+            cb.setAttribute("aria-label", "Active status for " + u.email);
+            const track = document.createElement("span");
+            track.className = "slider";
+            sw.append(cb, track);
+            const txt = document.createElement("span");
+            txt.className = "switch-text";
+            txt.textContent = u.is_active ? "Active" : "Inactive";
+            cb.addEventListener("change", () => toggleUserActive(u, cb));
+            sCell.append(sw, txt);
+        }
 
         const aCell = tr.children[9];
         aCell.textContent = "";
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "action-btn action-danger";
-        delBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
-        delBtn.title = "Permanently delete";
-        delBtn.setAttribute("aria-label", "Permanently delete " + u.email);
-        delBtn.addEventListener("click", () => permanentDeleteUser(u, delBtn));
-        const pwBtn = document.createElement("button");
-        pwBtn.type = "button";
-        pwBtn.className = "action-btn action-key";
-        pwBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L21 2"/><path d="M17 6l3 3"/><path d="M14 9l2 2"/></svg>';
-        pwBtn.title = "Set password";
-        pwBtn.setAttribute("aria-label", "Set password for " + u.email);
-        pwBtn.addEventListener("click", () => openSetPassword(u));
-        aCell.append(pwBtn, delBtn);
+        if (CURRENT_USER_ROLE === "parent_user") {
+            if (u.role === "child_user") {
+                const promoteBtn = document.createElement("button");
+                promoteBtn.type = "button";
+                promoteBtn.className = "action-btn";
+                promoteBtn.textContent = "Promote";
+                promoteBtn.title = "Promote to Parent User";
+                promoteBtn.setAttribute("aria-label", "Promote " + u.email + " to Parent User");
+                promoteBtn.addEventListener("click", () => promoteChildToParent(u, promoteBtn));
+                aCell.appendChild(promoteBtn);
+            }
+        } else {
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "action-btn action-danger";
+            delBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
+            delBtn.title = "Permanently delete";
+            delBtn.setAttribute("aria-label", "Permanently delete " + u.email);
+            delBtn.addEventListener("click", () => permanentDeleteUser(u, delBtn));
+            const pwBtn = document.createElement("button");
+            pwBtn.type = "button";
+            pwBtn.className = "action-btn action-key";
+            pwBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L21 2"/><path d="M17 6l3 3"/><path d="M14 9l2 2"/></svg>';
+            pwBtn.title = "Set password";
+            pwBtn.setAttribute("aria-label", "Set password for " + u.email);
+            pwBtn.addEventListener("click", () => openSetPassword(u));
+            aCell.append(pwBtn, delBtn);
+        }
         body.appendChild(tr);
     }
     const none = document.createElement("tr");
@@ -528,7 +622,7 @@ async function loadUsers(url = currentUrl) {
                     <th>Name</th>
                     <th>Email</th>
                     <th>Role</th>
-                    <th>Client Type</th>
+                    <th id="client-type-header">Client Type</th>
                     <th>Created By</th>
                     <th>Verified</th>
                     <th>Status</th>
@@ -558,6 +652,16 @@ async function loadUsers(url = currentUrl) {
             </label>
             <label>Role
                 <select name="role" id="add-role" required></select>
+            </label>
+            <label id="add-state-field" hidden>State
+                <select name="state" required>
+                    <option value="">Select State</option>
+                </select>
+            </label>
+            <label id="add-district-field" hidden>District
+                <select name="district" required disabled>
+                    <option value="">Select State first</option>
+                </select>
             </label>
             <label>Password
                 <span class="pw-wrap"><input type="password" name="password" placeholder="At least 6 characters" minlength="6" required autocomplete="new-password" oninput="checkAddPw()"><button type="button" class="pw-toggle" onclick="togglePw(this)" aria-label="Show password" title="Show / hide password"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button></span>
@@ -650,6 +754,7 @@ async function loadUsers(url = currentUrl) {
 .modal-close { background: none; border: 0; font-size: 1.6rem; cursor: pointer; color: #52606d; }
 .add-form { display: grid; gap: 12px; }
 .add-form label { display: flex; flex-direction: column; font-size: .85rem; font-weight: 600; color: #52606d; gap: 4px; }
+.add-form label[hidden] { display: none; }
 .add-form input, .add-form select { padding: 7px 8px; border: 1px solid #cbd2d9; border-radius: 4px; font-size: .9rem; }
 .add-form .btn-add { justify-self: start; }
 .form-error { color: #b42318; font-size: .85rem; }

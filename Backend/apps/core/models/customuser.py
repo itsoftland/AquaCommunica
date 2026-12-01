@@ -11,13 +11,14 @@ from apps.core.managers import CustomUserManager
 class CustomUser(AbstractUser):
 
     class Role(models.TextChoices):
-        SUPERADMIN = "superadmin", "Super Admin"
-        EXECUTIVE = "executive", "Executive"
-        DEALER = "dealer", "Dealer"
-        PRODUCTION = "production", "Production"
-        USER_ADMIN = "user_admin", "User Admin"
+        SUPERADMIN  = "superadmin", "Super Admin"
+        EXECUTIVE   = "executive", "Executive"
+        DEALER      = "dealer", "Dealer"
+        PRODUCTION  = "production", "Production"
         PARENT_USER = "parent_user", "Parent User"
-        CHILD_USER = "child_user", "Child User"
+        CHILD_USER  = "child_user", "Child User"
+        TECHNICIAN  = "technician", "Technician"
+
 
     # A user admin may own at most this many parent users.
     MAX_PARENT_USERS_PER_ADMIN = 1
@@ -45,13 +46,25 @@ class CustomUser(AbstractUser):
         limit_choices_to={"role": "dealer"},
     )
 
-    user_admin = models.ForeignKey(
+    parent_profile = models.ForeignKey(
         'self',
         on_delete=models.CASCADE,
         null=True,
         blank=True,
         related_name="managed_users",
-        limit_choices_to={"role": "user_admin"},
+        limit_choices_to={"role": "parent_user"},
+    )
+
+    state = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+    )
+
+    district = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
     )
 
     created_by = models.ForeignKey(
@@ -109,14 +122,14 @@ class CustomUser(AbstractUser):
                 "dealer": "Assigned user must be a dealer."
             })
 
-        if self.user_admin and self.user_admin.role != self.Role.USER_ADMIN:
+        if self.parent_profile and self.parent_profile.role != self.Role.PARENT_USER:
             raise ValidationError({
-                "user_admin": "user_admin must have the user_admin role."
+                "parent_user": "parent_user must have the parent_user role."
             })
 
-        if self.user_admin and self.user_admin_id == self.pk:
+        if self.parent_profile and self.parent_profile_id == self.pk:
             raise ValidationError({
-                "user_admin": "A user cannot be their own user_admin."
+                "parent_user": "A user cannot be their own parent_user."
             })
 
         if self.dealer and self.dealer_id == self.pk:
@@ -153,10 +166,6 @@ class CustomUser(AbstractUser):
     @property
     def is_production(self):
         return self.role == self.Role.PRODUCTION
-    
-    @property
-    def is_user_admin(self):
-        return self.role == self.Role.USER_ADMIN
 
     @property
     def is_parent_user(self):
@@ -166,3 +175,6 @@ class CustomUser(AbstractUser):
     def is_child_user(self):
         return self.role == self.Role.CHILD_USER
 
+    @property
+    def is_techincian(self):
+        return self.role == self.Role.TECHNICIAN

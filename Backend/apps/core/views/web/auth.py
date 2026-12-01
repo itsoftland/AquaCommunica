@@ -190,7 +190,6 @@ class DashboardView(APIView):
         user = request.user
 
         SUPER_ADMIN = CustomUser.Role.SUPERADMIN
-        USER_ADMIN  = CustomUser.Role.USER_ADMIN
         PRODUCTION  = CustomUser.Role.PRODUCTION
         EXECUTIVE   = CustomUser.Role.EXECUTIVE
         DEALER      = CustomUser.Role.DEALER
@@ -417,32 +416,18 @@ class DashboardView(APIView):
                 },
             )
 
-        if user.role == USER_ADMIN:
+        if user.role == PARENT:
 
-            users = CustomUser.objects
+            users = CustomUser.objects.filter(
+                parent_profile=user,
+                role__in=[PARENT, CHILD],
+            )
 
-            total_users = users.filter(
-                role__in=[
-                    PARENT,
-                    CHILD
-                ],
-                created_by=user
-            ).count()
-            total_active_users = users.filter(
-                role__in=[
-                    PARENT,
-                    CHILD
-                ],
-                created_by=user,
-                is_active=True,
-            ).count()
-            total_parent_user = users.filter(
-                role=PARENT,
-                created_by=user
-            ).count()
+            total_users = users.count()
+            total_active_users = users.filter(is_active=True).count()
+            total_parent_user = users.filter(role=PARENT).count()
             total_child_user = total_users - total_parent_user
 
-            # Reverse OneToOne raises if missing, so default to None
             profile = getattr(user, "user_profile", None)
 
             if profile is None:
@@ -453,9 +438,7 @@ class DashboardView(APIView):
 
             total_license_unit = profile.total_licence_unit
             total_users_slot_available = profile.total_user_count
-            total_parent_user_slot_available = min(
-                profile.parent_user_count, CustomUser.MAX_PARENT_USERS_PER_ADMIN
-            )
+            total_parent_user_slot_available = profile.parent_user_count
             total_child_user_slot_available = profile.child_user_count
             total_device_slot_available = profile.total_device_count
             validity_date = profile.validity_to_date
@@ -466,7 +449,7 @@ class DashboardView(APIView):
                 'created_by',
             )
             assigned_device_count = device_bq.filter(
-                user_profile=user.user_profile
+                user_profile=profile
             ).count()
 
 
@@ -502,33 +485,30 @@ class DashboardView(APIView):
                 },
             )
             
-        if user.role == PRODUCTION:
+        if user.role in [PRODUCTION, CustomUser.Role.TECHNICIAN]:
 
             return success_response(
                 message="Dashboard stats fetched successfully",
                 data={},
             )
 
-        if user.role in [
-            PARENT,
-            CHILD
-        ]:
+        if user.role == CHILD:
 
-            main_user = user.user_admin
+            main_user = user.parent_profile
 
             if not main_user:
 
                 return error_response(
-                    message="dont assigned any user admin. contact admin",
+                    message="No parent user is assigned. Contact admin.",
                     status=status.HTTP_404_NOT_FOUND
                 )
 
-            profile = main_user.user_profile
+            profile = getattr(main_user, "user_profile", None)
 
             if not profile:
 
                 return error_response(
-                    message="we cant any profile with your admin user. contact customer care",
+                    message="We can't find your parent user's profile. Contact support.",
                     status=status.HTTP_404_NOT_FOUND
                 )
 

@@ -47,7 +47,7 @@
         <div>
             <p class="dash-eyebrow" id="dash-date"></p>
             <h1 id="dash-greeting">Welcome</h1>
-            <p class="dash-sub">Your overview of customers, dealers and licenses, with live counts for each.</p>
+            <p class="dash-sub">Your account, license and tank overview.</p>
         </div>
         <span class="dash-role" id="dash-role" hidden></span>
     </section>
@@ -402,18 +402,18 @@ try {
         if (!res.ok) return show("dash-error");
         res.__t = localStorage.getItem("access_token") || "";
         const data = ((await res.json()).data) || {};
-        // License/slot tiles are only for user_admin and dealer accounts
+        // License/slot tiles are only for parent-user and dealer accounts
         let role = "";
         try { role = (JSON.parse(localStorage.getItem("user") || "{}").role || "").toLowerCase(); } catch (_) {}
-        const hasSlots = ["user_admin", "dealer"].includes(role) && data.profile && Object.keys(data.profile).length;
+        const hasSlots = ["parent_user", "dealer"].includes(role) && data.profile && Object.keys(data.profile).length;
         const slots = hasSlots ? data.profile : null;
 
-        // Validity date: dealer/user_admin get it inside "profile", parent/child at the top level.
+        // Validity date: dealer/parent-user get it inside "profile", child users at the top level.
         // Only warn when it expires within 30 days (or has already expired).
         const validity = (data.profile && data.profile.validity_date) || data.validity_date;
         delete data.profile;
         delete data.validity_date;
-        if (validity && ["dealer", "user_admin", "parent_user", "child_user"].includes(role)) {
+        if (validity && ["dealer", "parent_user", "child_user"].includes(role)) {
             const [y, m, d] = String(validity).split("-").map(Number);
             const today = new Date(); today.setHours(0, 0, 0, 0);
             const days = Math.round((new Date(y, m - 1, d) - today) / 86400000);
@@ -441,11 +441,11 @@ try {
                 w.hidden = false;
             }
         }
-        if (["user_admin", "parent_user", "child_user"].includes(role)) loadTanks(res.__t);
+        if (["parent_user", "child_user"].includes(role)) loadTanks(res.__t);
         const groups = Object.keys(data);
         if (slots) show("dash-slots-heading");
         if (groups.length) show("dash-stats-heading");
-        if (!groups.length && !slots && !["user_admin", "parent_user", "child_user"].includes(role)) return show("dash-empty");
+        if (!groups.length && !slots && !["parent_user", "child_user"].includes(role)) return show("dash-empty");
 
         if (slots) {
             // The API returns each license quota with its remaining count

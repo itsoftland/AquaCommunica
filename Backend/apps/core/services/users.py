@@ -4,6 +4,7 @@ from django.db import transaction
 from rest_framework.exceptions import PermissionDenied
 
 from ..models.customuser import CustomUser
+from ..models.profiles import UserProfile
 
 
 action_log = logging.getLogger('aquacommunica.action.log')
@@ -13,56 +14,45 @@ def user_list(user):
 
     executive  = CustomUser.Role.EXECUTIVE
     dealer     = CustomUser.Role.DEALER
-    user_admin = CustomUser.Role.USER_ADMIN
     production = CustomUser.Role.PRODUCTION
     parent     = CustomUser.Role.PARENT_USER
     child      = CustomUser.Role.CHILD_USER
+    technician = CustomUser.Role.TECHNICIAN
 
     if user.is_superadmin:
 
         action_log.info(f"Listing users as superadmin: requested_by={user.id}")
 
-        user_list = CustomUser.objects.filter(
+        return CustomUser.objects.filter(
             role__in=[
                 executive,
                 dealer,
-                user_admin,
                 production,
+                parent,
+                technician,
             ],
             created_by=user,
         )
 
-        return user_list
-
-    if user.role in [
-        executive,
-        dealer,
-    ]:
+    if user.role in (executive, dealer):
 
         action_log.info(
-            f"Listing user admins: requested_by={user.id}, role={user.role}"
+            f"Listing parent users: requested_by={user.id}, role={user.role}"
         )
 
-        user_list = CustomUser.objects.filter(
-            role=user_admin,
+        return CustomUser.objects.filter(
+            role=parent,
             created_by=user,
         )
 
-        return user_list
+    if user.is_parent_user:
 
-    if user.is_user_admin:
+        action_log.info(f"Listing child users: requested_by={user.id}")
 
-        action_log.info(f"Listing parent/child users: requested_by={user.id}")
-
-        user_list = CustomUser.objects.filter(
-            role__in=[
-                parent,
-                child,
-            ],
-            created_by=user
+        return CustomUser.objects.filter(
+            role=child,
+            parent_profile=user,
         )
-
-        return user_list
 
     action_log.warning(
         f"User list denied: requested_by={user.id}, role={user.role}"
@@ -77,46 +67,37 @@ def user_list(user):
 
 
 def promotion_candidates(parent):
-    """Active child users who could replace ``parent`` (a parent user being removed).
-
-    Empty when ``parent`` isn't a parent user, or the user admin still has
-    another active parent.
-    """
-
-    if parent.role != CustomUser.Role.PARENT_USER or not parent.user_admin_id:
-        return CustomUser.objects.none()
-
-    other_active_parent = CustomUser.objects.filter(
-        user_admin_id=parent.user_admin_id,
-        role=CustomUser.Role.PARENT_USER,
-        is_active=True,
-    ).exclude(pk=parent.pk).exists()
-
-    if other_active_parent:
+    """Return child users directly assigned to a parent user."""
+    if parent.role != CustomUser.Role.PARENT_USER:
         return CustomUser.objects.none()
 
     return CustomUser.objects.filter(
-        user_admin_id=parent.user_admin_id,
+        parent_profile=parent,
         role=CustomUser.Role.CHILD_USER,
-        is_active=True,
     ).order_by("created_at", "id")
 
 
-def promote_child_to_parent(child_id, user_admin_id, removed_user_id=None):
-    """Make the chosen child user the parent user of ``user_admin_id``.
-
-    Returns the promoted user, or None if the child is not an active child of
-    that user admin.
-    """
+def promote_child_to_parent(child_id, parent_id, demote_parent=False):
+    """Promote a selected child and transfer the parent's profile to them."""
 
     with transaction.atomic():
+        parent = (
+            CustomUser.objects.select_for_update()
+            .filter(pk=parent_id, role=CustomUser.Role.PARENT_USER)
+            .first()
+        )
+        if parent is None:
+            action_log.warning(
+                f"Promotion skipped, parent not found: parent_id={parent_id}"
+            )
+            return None
+
         child = (
             CustomUser.objects.select_for_update()
             .filter(
                 pk=child_id,
-                user_admin_id=user_admin_id,
+                parent_profile=parent,
                 role=CustomUser.Role.CHILD_USER,
-                is_active=True,
             )
             .first()
         )
@@ -124,15 +105,33 @@ def promote_child_to_parent(child_id, user_admin_id, removed_user_id=None):
         if child is None:
             action_log.warning(
                 f"Promotion skipped, invalid child: child_id={child_id}, "
-                f"user_admin={user_admin_id}"
+                f"parent_id={parent_id}"
             )
             return None
 
+        profile = UserProfile.objects.select_for_update().get(user=parent)
+
         child.role = CustomUser.Role.PARENT_USER
-        child.save(update_fields=["role"])
+        child.parent_profile = None
+        child.created_by = parent.created_by
+        child.dealer = parent.dealer
+        child.save(update_fields=["role", "parent_profile", "created_by", "dealer"])
+
+        CustomUser.objects.filter(
+            parent_profile=parent,
+            role=CustomUser.Role.CHILD_USER,
+        ).exclude(pk=child.pk).update(parent_profile=child)
+
+        if demote_parent:
+            parent.role = CustomUser.Role.CHILD_USER
+            parent.parent_profile = child
+            parent.save(update_fields=["role", "parent_profile"])
+
+        profile.user = child
+        profile.save(update_fields=["user"])
 
     action_log.info(
         f"Child promoted to parent: user_id={child.id}, email={child.email}, "
-        f"user_admin={user_admin_id}, replaced_parent={removed_user_id}"
+        f"parent_id={parent_id}"
     )
     return child

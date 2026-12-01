@@ -15,11 +15,11 @@ class UserProfile(models.Model):
         DIRECT = "direct", "Direct"
 
     class AuthStatus(models.TextChoices):
-        PENDING = "Pending", "Pending"
+        PENDING    = "Pending", "Pending"
         VALIDATING = "Validating", "Validating"
-        APPROVED = "Approved", "Approved"
-        EXPIRED = "Expired", "Expired"
-        BLOCKED = "Blocked", "Blocked"
+        APPROVED   = "Approved", "Approved"
+        EXPIRED    = "Expired", "Expired"
+        BLOCKED    = "Blocked", "Blocked"
 
     # =========================================================
     # USER / PROFILE IDENTIFICATION
@@ -29,7 +29,7 @@ class UserProfile(models.Model):
         CustomUser,
         on_delete=models.CASCADE,
         related_name="user_profile",
-        limit_choices_to={"role": "user_admin"},
+        limit_choices_to={"role": CustomUser.Role.PARENT_USER},
     )
 
     profile_id = models.CharField(

@@ -1,7 +1,6 @@
 import logging
 
 from django.contrib.auth import authenticate, get_user_model
-from django.db.models import Count, When, Case, IntegerField
 from django.utils import timezone
 
 from rest_framework import serializers
@@ -70,12 +69,12 @@ class LoginSerializer(serializers.Serializer):
             )
 
         if user.role in (
-            CustomUser.Role.USER_ADMIN,
+            CustomUser.Role.PARENT_USER,
             CustomUser.Role.DEALER
         ):
             attr = (
                 "user_profile"
-                if user.role == CustomUser.Role.USER_ADMIN
+                if user.role == CustomUser.Role.PARENT_USER
                 else "dealer_profile"
             )
             profile = getattr(user, attr, None)
@@ -148,8 +147,10 @@ class UserRegisterSerializer(serializers.ModelSerializer):
             "password",
             "password_confirm",
             "role",
+            "state",
+            "district",
             "dealer",
-            "user_admin",
+            "parent_profile",
         ]
 
     def validate_email(self, email):
@@ -181,7 +182,8 @@ class UserRegisterSerializer(serializers.ModelSerializer):
                 "executive",
                 "dealer",
                 "production",
-                "user_admin",
+                "parent_user",
+                "technician",
             ]
 
             if role not in allowed_roles:
@@ -194,7 +196,7 @@ class UserRegisterSerializer(serializers.ModelSerializer):
             
         elif created_by_role in ["executive", "dealer" ]:
 
-            if role != "user_admin":
+            if role != "parent_user":
 
                 log_auth.info("Registration fail - don't have permission to create %s", role)
 
@@ -202,10 +204,9 @@ class UserRegisterSerializer(serializers.ModelSerializer):
                     f"you don't have permission to create {role} user"
                 )
             
-        elif user.is_user_admin:
+        elif user.is_parent_user:
 
             allowed_roles = [
-                "parent_user", 
                 "child_user",
             ]
 
@@ -217,7 +218,7 @@ class UserRegisterSerializer(serializers.ModelSerializer):
                     f"you can't create {role} user"
                 )
             
-        elif created_by_role in   ["parent_user" , "child_user" , "production"]:
+        elif created_by_role in ["child_user", "production", "technician"]:
 
             log_auth.info("Registration fail - don't have permission to create user")
 
@@ -248,90 +249,86 @@ class UserRegisterSerializer(serializers.ModelSerializer):
 
 
     def create(self, validated_data):
-
-        # Remove password_confirm because it is
-        # only used for validation
         validated_data.pop("password_confirm")
-
-        # Remove password so we can hash it properly
         password = validated_data.pop("password")
-
         request = self.context.get("request")
 
-        created_by = request.user if request else None
+        if request is None or not request.user.is_authenticated:
+            raise serializers.ValidationError(
+                "An authenticated user is required to create an account."
+            )
 
+        created_by = request.user
+        role = validated_data.get("role")
+        requested_dealer = validated_data.pop("dealer", None)
+        requested_parent_profile = validated_data.pop("parent_profile", None)
         dealer = None
-        user_admin = None
+        parent_profile = None
 
-        if created_by.role == "dealer":
-            dealer = request.user
+        if requested_dealer is not None and role != CustomUser.Role.PARENT_USER:
+            raise serializers.ValidationError({
+                "dealer": "A dealer can only be assigned to a parent user."
+            })
 
-        if created_by.role == "user_admin":
-            user = request.user
-            user_admin = user
+        if role == CustomUser.Role.PARENT_USER:
+            if created_by.role == CustomUser.Role.DEALER:
+                if requested_dealer not in (None, created_by):
+                    raise serializers.ValidationError({
+                        "dealer": "A dealer can only assign users to its own account."
+                    })
+                dealer = created_by
+            elif created_by.role in (
+                CustomUser.Role.SUPERADMIN,
+                CustomUser.Role.EXECUTIVE,
+            ):
+                dealer = requested_dealer
+            elif requested_dealer is not None:
+                raise serializers.ValidationError({
+                    "dealer": "You cannot assign this user to a dealer."
+                })
 
-            profile = user.user_profile
+        if role == CustomUser.Role.CHILD_USER:
+            if created_by.role != CustomUser.Role.PARENT_USER:
+                raise serializers.ValidationError({
+                    "parent_profile": "Only a parent user can create a child user."
+                })
+            if (
+                requested_parent_profile is not None
+                and requested_parent_profile != created_by
+            ):
+                raise serializers.ValidationError({
+                    "parent_profile": "A child user must belong to the creating parent user."
+                })
 
-            stats = CustomUser.objects.filter(
-                    user_admin=user_admin,
-                    role__in=[
-                        CustomUser.Role.PARENT_USER,
-                        CustomUser.Role.CHILD_USER,
-                    ],
-                ).aggregate(
-                    total=Count("id"),
-                    parent_user=Count(Case(When(role=CustomUser.Role.PARENT_USER,  then=1), output_field=IntegerField())),
-                    child_user=Count(Case(When(role=CustomUser.Role.CHILD_USER,  then=1), output_field=IntegerField()))
-                )
+            parent_profile = created_by
+            profile = getattr(created_by, "user_profile", None)
+            if profile is None:
+                raise serializers.ValidationError({
+                    "role": "The parent user does not have a license profile."
+                })
 
-            # Only one parent user is allowed under a user admin, whatever
-            # the license allows.
-            active_parents = CustomUser.objects.filter(
-                user_admin=user_admin,
-                role=CustomUser.Role.PARENT_USER,
-                is_active=True,
+            child_count = CustomUser.objects.filter(
+                parent_profile=parent_profile,
+                role=CustomUser.Role.CHILD_USER,
             ).count()
-            available_parent_user = (
-                min(profile.parent_user_count, CustomUser.MAX_PARENT_USERS_PER_ADMIN)
-                - active_parents
-            )
-
-            available_child_user = (
-                profile.child_user_count - stats["child_user"]
-            )
-
-            role = validated_data.get("role")
-
-            if role == "parent_user":
-                if available_parent_user < 1:
-                    log_auth.warning(
-                        "Registration fail - parent user limit reached | user_admin=%s",
-                        user_admin.id,
+            available_child_users = profile.child_user_count - child_count
+            if available_child_users < 1:
+                raise serializers.ValidationError({
+                    "role": (
+                        f"No child user slots available. "
+                        f"Available count: {max(available_child_users, 0)}."
                     )
-                    raise serializers.ValidationError({
-                        "role": (
-                            "Only one parent user is allowed under a user admin."
-                            if active_parents >= CustomUser.MAX_PARENT_USERS_PER_ADMIN
-                            else f"No parent user slots available. "
-                                 f"Available count: {max(available_parent_user, 0)}."
-                        )
-                    })
+                })
+        elif requested_parent_profile is not None:
+            raise serializers.ValidationError({
+                "parent_profile": "Only child users can be assigned a parent profile."
+            })
 
-            if role == "child_user":
-                if available_child_user < 1:
-                    raise serializers.ValidationError({
-                        "role": (
-                            f"No child user slots available. "
-                            f"Available count: {available_child_user}."
-                        )
-                    })
-
-        # Use CustomUserManager.create_user()
         user = User.objects.create_user(
             password=password,
             created_by=created_by,
             dealer=dealer,
-            user_admin=user_admin,
+            parent_profile=parent_profile,
             **validated_data
         )
 

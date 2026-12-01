@@ -30,7 +30,7 @@ from ...services.tank import get_tank
 action_log = logging.getLogger('aquacommunica.action.log')
 
 
-USER_ADMIN  = CustomUser.Role.USER_ADMIN
+# USER_ADMIN  = CustomUser.Role.USER_ADMIN
 PARENT_USER = CustomUser.Role.PARENT_USER
 CHILD_USER  = CustomUser.Role.CHILD_USER
 
@@ -48,7 +48,6 @@ class AddTankView(APIView):
 
         if user.role not in [
             PARENT_USER,
-            USER_ADMIN,
         ]:
             action_log.warning(
                 "Add tank denied | user_id=%s role=%s", user.id, user.role
@@ -108,7 +107,6 @@ class TankSummaryView(APIView):
     permission_classes = [IsAuthenticated]
 
     ALLOWED = [
-        USER_ADMIN,
         PARENT_USER,
         CHILD_USER,
     ]
@@ -178,7 +176,6 @@ class TankDetailsView(APIView):
     ]
 
     ALLOWED = [
-        USER_ADMIN,
         PARENT_USER,
         CHILD_USER,
     ]
@@ -225,7 +222,6 @@ class TankActiveandDeactive(APIView):
         user = request.user
 
         if user.role not in [
-            USER_ADMIN,
             PARENT_USER,
         ]:
             action_log.warning(
@@ -299,7 +295,7 @@ class TankDeviceConfigView(APIView):
 
     def get(self, request, pk):
         user = request.user
-        if user.role not in [USER_ADMIN, PARENT_USER, CHILD_USER]:
+        if user.role not in [PARENT_USER, CHILD_USER]:
             return error_response(
                 message="you don't have the permission to view tank devices",
                 status=status.HTTP_403_FORBIDDEN,
@@ -340,7 +336,7 @@ class TankDeviceConfigView(APIView):
 
     def post(self, request, pk):
         user = request.user
-        if user.role not in [PARENT_USER, USER_ADMIN]:
+        if user.role not in [PARENT_USER]:
             return error_response(
                 message="you don't have the permission to configure tank devices",
                 status=status.HTTP_403_FORBIDDEN,
