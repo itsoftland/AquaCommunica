@@ -9,16 +9,23 @@ from apps.core.models.device import Devices
 
 
 class RegisterDeviceSerializer(serializers.ModelSerializer):
+    secert_code = serializers.CharField(
+        max_length=10,
+        allow_blank=False,
+        write_only=True,
+    )
 
     class Meta:
 
         model = Devices
         fields = [
             'id',
+            'uuid',
             'serial_number',
+            'secert_code',
             'device_type',
         ]
-        read_only_fields = ['id']
+        read_only_fields = ['id', 'uuid']
 
     def validate_serial_number(self, value):
         value = value.strip()

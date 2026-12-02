@@ -392,7 +392,12 @@ class TankDeviceConfigSerializerTests(TestCase):
         sa = make_user("sa@x.com", CustomUser.Role.SUPERADMIN)
         self.admin = make_user("ua@x.com", CustomUser.Role.USER_ADMIN, created_by=sa)
         self.profile = self.admin.user_profile
-        mk = lambda sn, t: Devices.objects.create(serial_number=sn, device_type=t, user_profile=self.profile)
+        mk = lambda sn, t: Devices.objects.create(
+            serial_number=sn,
+            device_type=t,
+            user_profile=self.profile,
+            secert_code="tanktest1",
+        )
         self.tx = mk("TX1", DeviceType.TRANSMITTER)
         self.gw = mk("GW1", DeviceType.GATEWAY)
         self.rx = mk("RX1", DeviceType.RECEIVER)
@@ -597,6 +602,7 @@ class PromoteChildOnParentRemovalTests(TestCase):
         self.device = Devices.objects.create(
             serial_number="PROMOTED-PARENT-DEVICE",
             user_profile=self.profile,
+            secert_code="parentdev1",
         )
 
     def test_candidates_include_all_children(self):
@@ -781,12 +787,14 @@ class ParentUserDeviceListingTests(TestCase):
             user_profile=self.parent.user_profile,
             allocation_status="assigned_to_customer",
             is_active=True,
+            secert_code="parentdev2",
         )
         self.other_device = Devices.objects.create(
             serial_number="PARENT-DEVICE-2",
             user_profile=self.other_parent.user_profile,
             allocation_status="assigned_to_customer",
             is_active=True,
+            secert_code="parentdev3",
         )
 
     def test_parent_user_can_list_their_devices_only(self):

@@ -1,6 +1,12 @@
+import uuid
+
 from django.db import models
 from django.core.exceptions import ValidationError
 
+from ..services.device_uuid_encryption import (
+    decrypt_device_uuid,
+    encrypt_device_uuid,
+)
 from .profiles import UserProfile, DealerProfile
 from .customuser import CustomUser
 
@@ -29,6 +35,18 @@ class Devices(models.Model):
         max_length=100,
         unique=True,
         db_index=True
+    )
+
+    uuid = models.CharField(
+        max_length=255,
+        unique=True,
+        editable=False,
+    )
+
+    secert_code = models.CharField(
+        max_length=10,
+        blank=True,
+        default="",
     )
 
     device_type = models.CharField(
@@ -151,6 +169,38 @@ class Devices(models.Model):
             raise ValidationError(
                 "Total device licence limit reached. Cannot assign another device."
             )
+
+    def save(self, *args, **kwargs):
+        if not self.secert_code:
+            raise ValidationError(
+                {"secert_code": "A non-empty secret code is required."}
+            )
+
+        original_uuid = self.uuid
+        existing = None
+        if self.pk and not self._state.adding:
+            existing = type(self).objects.filter(pk=self.pk).values(
+                "uuid",
+                "secert_code",
+            ).first()
+
+        if existing and existing["secert_code"] != self.secert_code:
+            current_uuid = existing["uuid"]
+            if current_uuid.startswith("v1$"):
+                current_uuid = decrypt_device_uuid(
+                    current_uuid,
+                    existing["secert_code"],
+                )
+            self.uuid = encrypt_device_uuid(current_uuid, self.secert_code)
+        elif not self.uuid:
+            self.uuid = encrypt_device_uuid(uuid.uuid4(), self.secert_code)
+        elif not str(self.uuid).startswith("v1$"):
+            self.uuid = encrypt_device_uuid(self.uuid, self.secert_code)
+
+        if self.uuid != original_uuid and kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"uuid"}
+
+        super().save(*args, **kwargs)
             
 
     def __str__(self):

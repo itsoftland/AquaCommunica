@@ -56,7 +56,11 @@ class RegisterDeviceView(APIView):
                 user=user,
                 instance=device,
                 description=f"Device {device.serial_number} registered",
-                new_values=serializer.data,
+                new_values={
+                    key: value
+                    for key, value in serializer.data.items()
+                    if key != "secert_code"
+                },
             )
 
             return success_response(
