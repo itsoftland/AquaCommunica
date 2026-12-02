@@ -6,6 +6,7 @@ from apps.core.views.web import (
     users, 
     profile, 
     audit, 
+    error_logs,
     device,
     tank
 )
@@ -39,6 +40,7 @@ urlpatterns = [
 
     # audit logs (superadmin only)
     path('audit-logs/', audit.AuditLogListView.as_view(), name="audit_logs"),
+    path('error-logs/', error_logs.ErrorLogListView.as_view(), name="error_logs"),
 
     # dealer profile update
     path('dealerprofile/<int:pk>/update/', profile.UpdateDealerProfile.as_view(), name="update_dealer_profile"),

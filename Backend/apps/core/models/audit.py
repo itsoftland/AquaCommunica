@@ -120,3 +120,28 @@ class AuditLog(models.Model):
 
     def __str__(self):
         return f"{self.action} {self.model_name}#{self.object_id} by {self.user_id}"
+
+
+class ErrorLog(models.Model):
+
+    user = models.ForeignKey(
+        CustomUser,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="error_logs",
+    )
+    status_code = models.PositiveSmallIntegerField()
+    method = models.CharField(max_length=10)
+    path = models.CharField(max_length=512)
+    error_type = models.CharField(max_length=255)
+    error_message = models.TextField()
+    traceback_text = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = "error_log"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.status_code} {self.method} {self.path}"

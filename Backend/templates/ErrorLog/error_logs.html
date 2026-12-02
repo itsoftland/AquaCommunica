@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% block title %}Error Logs | AquaCommunica{% endblock %}
+
+{% block content %}
+<style id="auth-guard-style">body { visibility: hidden; }</style>
+<script>
+(async () => {
+    const toLogin = () => {
+        ["access_token", "refresh_token", "user"].forEach(k => localStorage.removeItem(k));
+        window.location.replace("{% url 'login_page' %}");
+    };
+    const access = localStorage.getItem("access_token");
+    const refresh = localStorage.getItem("refresh_token");
+    if (!access || !refresh) return toLogin();
+
+    try {
+        let response = await fetch("{% url 'user_profile' %}", {
+            headers: { "Authorization": "Bearer " + access },
+        });
+        if (response.status === 401) {
+            const refreshed = await fetch("{% url 'token_refresh' %}", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ refresh }),
+            });
+            const body = await refreshed.json().catch(() => ({}));
+            const token = body.access || (body.data && body.data.access);
+            if (!refreshed.ok || !token) return toLogin();
+            localStorage.setItem("access_token", token);
+            response = await fetch("{% url 'user_profile' %}", {
+                headers: { "Authorization": "Bearer " + token },
+            });
+        }
+        if (!response.ok) return toLogin();
+        const body = await response.json();
+        if (body.data.user.role !== "superadmin") {
+            return window.location.replace("{% url 'dashboard' %}");
+        }
+    } catch (_) {
+        return toLogin();
+    }
+
+    document.getElementById("auth-guard-style").remove();
+    loadErrorLogs(1);
+})();
+
+async function loadErrorLogs(page) {
+    const body = document.getElementById("error-body");
+    try {
+        const response = await fetch("{% url 'error_logs' %}?page=" + page, {
+            headers: { "Authorization": "Bearer " + localStorage.getItem("access_token") },
+        });
+        const json = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            body.innerHTML = "<tr><td colspan='7'>Unable to load error logs.</td></tr>";
+            return;
+        }
+
+        const data = json.data;
+        body.innerHTML = "";
+        if (!data.results.length) {
+            body.innerHTML = "<tr><td colspan='7'>No errors have been recorded.</td></tr>";
+        }
+        for (const log of data.results) {
+            const row = document.createElement("tr");
+            [
+                new Date(log.created_at).toLocaleString(),
+                log.status_code,
+                log.method + " " + log.path,
+                log.user || "-",
+                log.error_type,
+                log.error_message,
+            ].forEach(value => {
+                const cell = document.createElement("td");
+                cell.textContent = value;
+                row.appendChild(cell);
+            });
+
+            const traceCell = document.createElement("td");
+            if (log.traceback) {
+                const details = document.createElement("details");
+                const summary = document.createElement("summary");
+                summary.textContent = "Details";
+                const pre = document.createElement("pre");
+                pre.textContent = log.traceback;
+                details.append(summary, pre);
+                traceCell.appendChild(details);
+            } else {
+                traceCell.textContent = "-";
+            }
+            row.appendChild(traceCell);
+            body.appendChild(row);
+        }
+        document.getElementById("page-info").textContent =
+            "Page " + data.page + " of " + data.total_pages;
+        document.getElementById("prev-btn").disabled = data.page <= 1;
+        document.getElementById("next-btn").disabled = data.page >= data.total_pages;
+        document.getElementById("prev-btn").onclick = () => loadErrorLogs(data.page - 1);
+        document.getElementById("next-btn").onclick = () => loadErrorLogs(data.page + 1);
+    } catch (_) {
+        body.innerHTML = "<tr><td colspan='7'>Unable to load error logs.</td></tr>";
+    }
+}
+</script>
+
+{% include "nav/nav.html" %}
+<main class="error-page">
+    <h1>Error Logs</h1>
+    <div class="error-table-wrap">
+        <table class="error-table">
+            <thead>
+                <tr>
+                    <th>Time</th>
+                    <th>Status</th>
+                    <th>Endpoint</th>
+                    <th>User</th>
+                    <th>Error</th>
+                    <th>Message</th>
+                    <th>Trace</th>
+                </tr>
+            </thead>
+            <tbody id="error-body"></tbody>
+        </table>
+    </div>
+    <div class="error-pager">
+        <button id="prev-btn" disabled>Previous</button>
+        <span id="page-info"></span>
+        <button id="next-btn" disabled>Next</button>
+    </div>
+</main>
+<style>
+.error-page { max-width: 100%; }
+.error-page h1 { margin: 0 0 16px; padding: 14px 18px; font-size: 1.8rem; color: #3b3b9c; background: linear-gradient(135deg, #e0f7fa, #ede9fe); border-radius: 12px; }
+.error-table-wrap { width: 100%; overflow: auto; background: #fff; border-radius: 12px; box-shadow: 0 4px 18px rgba(31,41,51,.08); }
+.error-table { width: 100%; border-collapse: collapse; }
+.error-table th { text-align: left; background: linear-gradient(90deg, #5b7cfa, #5b5bd6); color: #fff; padding: 10px 12px; white-space: nowrap; }
+.error-table td { padding: 10px 12px; border-bottom: 1px solid #e6eef5; vertical-align: top; }
+.error-table tbody tr:nth-child(even) { background: #f4faff; }
+.error-table pre { max-width: 600px; max-height: 300px; overflow: auto; white-space: pre-wrap; }
+.error-pager { display: flex; justify-content: center; align-items: center; gap: 12px; margin: 14px auto; }
+.error-pager button { border: 1px solid #5b5bd6; border-radius: 999px; padding: 6px 14px; color: #5b5bd6; background: #fff; cursor: pointer; }
+.error-pager button:disabled { color: #a0a8b1; border-color: #d0d6dd; cursor: default; }
+</style>
+{% endblock %}

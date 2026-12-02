@@ -2,9 +2,14 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from django.test import TestCase
+from django.http import HttpResponse
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+from apps.core.exceptions import custom_exception_handler
+from apps.core.middleware import ServerErrorLogMiddleware
+from apps.core.models.audit import ErrorLog
 from apps.core.models.customuser import CustomUser
 from apps.core.models.device import Devices, DeviceType
 from apps.core.models.profiles import UserProfile
@@ -18,6 +23,7 @@ from apps.core.views.license.license_server import (
     SyncUserProfileLicenseConfirm,
 )
 from apps.core.views.web.profile import ListUserProfiles, UserProfileDetailes
+from apps.core.views.web.error_logs import ErrorLogListView
 
 
 def make_user(email, role, **extra):
@@ -28,6 +34,102 @@ def request_for(user):
     request = APIRequestFactory().get("/")
     request.user = user
     return request
+
+
+class ErrorLogCaptureTests(TestCase):
+
+    def test_api_4xx_exception_is_saved_without_request_payload(self):
+        request = APIRequestFactory().post(
+            "/AQUACOMMUNICA/web/core/create-user/",
+            {"password": "do-not-store"},
+            format="json",
+        )
+        response = custom_exception_handler(
+            ValidationError({"email": ["Invalid email."]}),
+            {"request": request},
+        )
+        ServerErrorLogMiddleware(
+            lambda req: HttpResponse(status=400)
+        )(request)
+
+        self.assertEqual(response.status_code, 400)
+        log = ErrorLog.objects.get()
+        self.assertEqual(log.status_code, 400)
+        self.assertEqual(log.path, request.path)
+        self.assertIn("Invalid email", log.error_message)
+        self.assertNotIn("do-not-store", log.error_message)
+        self.assertEqual(ErrorLog.objects.count(), 1)
+
+    def test_middleware_saves_api_4xx_and_any_5xx_response(self):
+        api_request = APIRequestFactory().get("/AQUACOMMUNICA/web/core/missing/")
+        api_response = ServerErrorLogMiddleware(
+            lambda request: HttpResponse(status=404)
+        )(api_request)
+        web_request = APIRequestFactory().get("/AQUACOMMUNICA/dashboard/")
+        web_response = ServerErrorLogMiddleware(
+            lambda request: HttpResponse(status=500)
+        )(web_request)
+
+        self.assertEqual(api_response.status_code, 404)
+        self.assertEqual(web_response.status_code, 500)
+        self.assertEqual(
+            list(ErrorLog.objects.order_by("status_code").values_list("status_code", flat=True)),
+            [404, 500],
+        )
+
+    def test_middleware_does_not_save_non_api_4xx(self):
+        request = APIRequestFactory().get("/AQUACOMMUNICA/missing-page/")
+        ServerErrorLogMiddleware(
+            lambda req: HttpResponse(status=404)
+        )(request)
+
+        self.assertFalse(ErrorLog.objects.exists())
+
+    def test_unhandled_exception_is_saved_and_re_raised(self):
+        request = APIRequestFactory().get("/AQUACOMMUNICA/dashboard/")
+
+        def raise_view_error(req):
+            raise RuntimeError("view failed")
+
+        middleware = ServerErrorLogMiddleware(
+            raise_view_error
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "view failed"):
+            middleware(request)
+
+        log = ErrorLog.objects.get()
+        self.assertEqual(log.status_code, 500)
+        self.assertEqual(log.error_type, "RuntimeError")
+        self.assertIn("view failed", log.traceback_text)
+
+    def test_superadmin_only_api_access(self):
+        superadmin = make_user("errors-sa@x.com", CustomUser.Role.SUPERADMIN)
+        executive = make_user("errors-exec@x.com", CustomUser.Role.EXECUTIVE)
+        ErrorLog.objects.create(
+            status_code=500,
+            method="GET",
+            path="/AQUACOMMUNICA/web/core/test/",
+            error_type="RuntimeError",
+            error_message="example",
+        )
+
+        request = APIRequestFactory().get("/")
+        force_authenticate(request, user=superadmin)
+        response = ErrorLogListView.as_view()(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"]["total"], 1)
+
+        request = APIRequestFactory().get("/")
+        force_authenticate(request, user=executive)
+        response = ErrorLogListView.as_view()(request)
+        self.assertEqual(response.status_code, 403)
+
+    def test_error_logs_page_route_renders(self):
+        response = self.client.get("/AQUACOMMUNICA/error-logs/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Error Logs")
 
 
 class PermissionTests(TestCase):

@@ -95,6 +95,7 @@ SIMPLE_JWT = {
 
 
 MIDDLEWARE = [
+    'apps.core.middleware.ServerErrorLogMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',

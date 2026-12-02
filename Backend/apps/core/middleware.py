@@ -1,4 +1,5 @@
 import logging
+import traceback
 
 from django.http import JsonResponse
 from django.utils import timezone
@@ -6,10 +7,63 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import AuthenticationFailed, InvalidToken, TokenError
 
 from .models.customuser import CustomUser
+from .services.error_logs import record_server_error
 
 log_auth = logging.getLogger('aquacommunica.authlog')
 
 Role = CustomUser.Role
+
+
+class ServerErrorLogMiddleware:
+    API_PREFIXES = (
+        "/AQUACOMMUNICA/web/core/",
+        "/AQUACOMMUNICA/license-server/",
+        "/AQUACOMMUNICA/mqtt/",
+        "/AQUACOMMUNICA/apk-1/",
+    )
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        try:
+            response = self.get_response(request)
+        except Exception as exception:
+            record_server_error(
+                request,
+                500,
+                exception,
+                "".join(
+                    traceback.format_exception(
+                        type(exception),
+                        exception,
+                        exception.__traceback__,
+                    )
+                ),
+            )
+            raise
+
+        is_api = request.path.startswith(self.API_PREFIXES)
+        if response.status_code >= 500 or (
+            is_api and 400 <= response.status_code < 500
+        ):
+            record_server_error(request, response.status_code)
+        return response
+
+    def process_exception(self, request, exception):
+        record_server_error(
+            request,
+            500,
+            exception,
+            "".join(
+                traceback.format_exception(
+                    type(exception),
+                    exception,
+                    exception.__traceback__,
+                )
+            ),
+        )
+        return None
 
 
 class LicenseValidityMiddleware:
