@@ -3,6 +3,8 @@ from rest_framework.exceptions import PermissionDenied
 
 from django.utils import timezone
 
+from .models.customuser import CustomUser
+
 
 class CanDeleteUser(BasePermission):
     """
@@ -114,20 +116,33 @@ class LicensePermission(BasePermission):
         if user.is_superadmin:
             return True
 
-        # license profile belongs to the user admin (own or parent/child's admin)
-        owner = user if user.is_user_admin else user.user_admin
+        # Executives and dealers manage customer profiles rather than using a
+        # license profile of their own; the views enforce ownership per profile.
+        if user.role in (CustomUser.Role.EXECUTIVE, CustomUser.Role.DEALER):
+            return True
+
+        if user.role == CustomUser.Role.PARENT_USER:
+            owner = user
+        elif user.role == CustomUser.Role.CHILD_USER:
+            owner = user.parent_profile
+        else:
+            return True
+
         profile = getattr(owner, "user_profile", None) if owner else None
 
-        if profile:
-            if not profile.is_profile_active:
-                self.message = "Profile is deactivated. Contact Administrator"
-                return False
+        if not profile:
+            self.message = "License profile not found. Contact Administrator"
+            return False
 
-            if profile.validity_to_date and timezone.now().date() > profile.validity_to_date:
-                self.message = f'License Expired (ID: {profile.profile_id}). Contact Administrator.'
-                return False
+        if not profile.is_profile_active:
+            self.message = "Profile is deactivated. Contact Administrator"
+            return False
 
-        dealer = owner.dealer if owner else None
+        if profile.validity_to_date and timezone.now().date() > profile.validity_to_date:
+            self.message = f'License Expired (ID: {profile.profile_id}). Contact Administrator.'
+            return False
+
+        dealer = owner.dealer if user.role == CustomUser.Role.PARENT_USER else None
         if dealer and not dealer.is_active:
             self.message = 'Dealer account is deactivated. Contact Administrator.'
             return False

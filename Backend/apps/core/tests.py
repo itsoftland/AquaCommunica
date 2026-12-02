@@ -1,14 +1,23 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.test import TestCase
 from django.utils import timezone
-from rest_framework.test import APIRequestFactory
+from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.models.customuser import CustomUser
 from apps.core.models.device import Devices, DeviceType
+from apps.core.models.profiles import UserProfile
 from apps.core.models.tank import Tank, TankStatus
 from apps.core.permissions import IsSuperAdmin, LicensePermission
+from apps.core.serializers.auth import UserRegisterSerializer
 from apps.core.serializers.tank import TankDeviceConfigSerializer
+from apps.core.services.users import user_list
+from apps.core.views.license.license_server import (
+    RegisterUserProfileWithLicenseServer,
+    SyncUserProfileLicenseConfirm,
+)
+from apps.core.views.web.profile import ListUserProfiles, UserProfileDetailes
 
 
 def make_user(email, role, **extra):
@@ -66,6 +75,213 @@ class PermissionTests(TestCase):
         profile.save()
         child.refresh_from_db()
         self.assertFalse(perm.has_permission(request_for(child), None))
+
+
+class ExecutiveLicenseRegistrationTests(TestCase):
+
+    def setUp(self):
+        self.executive = make_user("executive@x.com", CustomUser.Role.EXECUTIVE)
+        self.customer = make_user(
+            "customer@x.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.executive,
+        )
+        self.profile = self.customer.user_profile
+
+    @patch("apps.core.views.license.license_server.register_with_license_server")
+    def test_executive_can_register_license_for_company_they_created(self, register):
+        register.return_value = {"success": True, "customer_id": "ABC123"}
+        request = APIRequestFactory().post("/")
+        force_authenticate(request, user=self.executive)
+
+        response = RegisterUserProfileWithLicenseServer.as_view()(
+            request,
+            pk=self.profile.pk,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        register.assert_called_once_with(self.profile)
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.profile_id, "ABC123")
+
+    @patch("apps.core.views.license.license_server.register_with_license_server")
+    def test_executive_cannot_register_company_created_by_another_user(self, register):
+        other_executive = make_user("other-executive@x.com", CustomUser.Role.EXECUTIVE)
+        other_customer = make_user(
+            "other-customer@x.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=other_executive,
+        )
+        request = APIRequestFactory().post("/")
+        force_authenticate(request, user=self.executive)
+
+        response = RegisterUserProfileWithLicenseServer.as_view()(
+            request,
+            pk=other_customer.user_profile.pk,
+        )
+
+        self.assertEqual(response.status_code, 403)
+        register.assert_not_called()
+
+
+class LicenseSyncConfirmTests(TestCase):
+
+    def setUp(self):
+        self.executive = make_user("sync-executive@x.com", CustomUser.Role.EXECUTIVE)
+        self.customer = make_user(
+            "sync-customer@x.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.executive,
+        )
+        self.profile = self.customer.user_profile
+        self.profile.profile_id = "ABC123"
+        self.profile.save()
+
+    @patch("apps.core.views.license.license_server.fetch_user_profile_from_license_server")
+    def test_confirm_sync_uses_current_parent_child_relationships(self, fetch_profile):
+        fetch_profile.return_value = {
+            "success": True,
+            "data": {
+                "Authenticationstatus": "Approve",
+                "NumberOfLicence": 100,
+                "PalmtecCount": 10,
+                "TotalUserCount": 1,
+                "PremiumUserCount": 1,
+                "IntermediateUserCount": 0,
+                "ProductFromDate": "2026-01-01 00:00:00",
+                "ProductToDate": "2027-01-01 00:00:00",
+                "ProductRegistrationId": 10,
+                "UniqueIDentifier": "license-device",
+            },
+        }
+        request = APIRequestFactory().post("/")
+        force_authenticate(request, user=self.executive)
+
+        response = SyncUserProfileLicenseConfirm.as_view()(
+            request,
+            pk=self.profile.pk,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.authentication_status, UserProfile.AuthStatus.APPROVED)
+        self.assertEqual(self.profile.total_user_count, 1)
+        self.assertTrue(self.profile.is_profile_active)
+
+
+class ExecutiveCustomerLocationTests(TestCase):
+
+    def test_customer_and_profile_inherit_executive_state_and_district(self):
+        executive = make_user(
+            "location-executive@x.com",
+            CustomUser.Role.EXECUTIVE,
+            state="Maharashtra",
+            district="Pune",
+        )
+        request = APIRequestFactory().post("/")
+        request.user = executive
+        serializer = UserRegisterSerializer(
+            data={
+                "email": "location-customer@x.com",
+                "password": "pw12345!x",
+                "password_confirm": "pw12345!x",
+                "role": CustomUser.Role.PARENT_USER,
+                "state": "Different State",
+                "district": "Different District",
+            },
+            context={"request": request},
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
+        customer = serializer.save()
+
+        self.assertEqual(customer.state, executive.state)
+        self.assertEqual(customer.district, executive.district)
+        self.assertEqual(customer.user_profile.state, executive.state)
+        self.assertEqual(customer.user_profile.district, executive.district)
+
+
+class ExecutiveUserListTests(TestCase):
+
+    def test_executive_sees_all_parent_users_with_matching_profile_district(self):
+        executive = make_user(
+            "list-executive@x.com",
+            CustomUser.Role.EXECUTIVE,
+            district="Pune",
+        )
+        other_executive = make_user(
+            "other-list-executive@x.com",
+            CustomUser.Role.EXECUTIVE,
+            district="Mumbai",
+        )
+        matching_customer = make_user(
+            "matching-customer@x.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=other_executive,
+        )
+        mismatched_customer = make_user(
+            "mismatched-customer@x.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=executive,
+        )
+        matching_customer.user_profile.district = "Pune"
+        matching_customer.user_profile.save(update_fields=["district"])
+        mismatched_customer.user_profile.district = "Mumbai"
+        mismatched_customer.user_profile.save(update_fields=["district"])
+
+        listed_ids = set(user_list(executive).values_list("id", flat=True))
+
+        self.assertEqual(listed_ids, {matching_customer.id})
+
+
+class SuperAdminCustomerListTests(TestCase):
+
+    def test_superadmin_lists_and_opens_executive_created_customer_profiles(self):
+        superadmin = make_user("customer-list-sa@x.com", CustomUser.Role.SUPERADMIN)
+        executive = make_user(
+            "customer-list-exec@x.com",
+            CustomUser.Role.EXECUTIVE,
+            created_by=superadmin,
+        )
+        dealer = make_user(
+            "customer-list-dealer@x.com",
+            CustomUser.Role.DEALER,
+            created_by=superadmin,
+        )
+        executive_customer = make_user(
+            "executive-customer@x.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=executive,
+        )
+        dealer_customer = make_user(
+            "dealer-customer@x.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=dealer,
+        )
+        superadmin_customer = make_user(
+            "superadmin-customer@x.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=superadmin,
+        )
+
+        list_request = APIRequestFactory().get("/")
+        force_authenticate(list_request, user=superadmin)
+        list_response = ListUserProfiles.as_view()(list_request)
+        self.assertEqual(list_response.status_code, 200)
+        profile_ids = {
+            profile["id"] for profile in list_response.data["data"]["results"]
+        }
+        self.assertIn(executive_customer.user_profile.id, profile_ids)
+        self.assertIn(superadmin_customer.user_profile.id, profile_ids)
+        self.assertNotIn(dealer_customer.user_profile.id, profile_ids)
+
+        request = APIRequestFactory().get("/")
+        force_authenticate(request, user=superadmin)
+        response = UserProfileDetailes.as_view()(
+            request,
+            pk=executive_customer.user_profile.pk,
+        )
+        self.assertEqual(response.status_code, 200)
 
 
 class TankDeviceConfigSerializerTests(TestCase):
@@ -416,6 +632,7 @@ class UserListingTests(TestCase):
                 self.production.id,
                 self.technician.id,
                 self.admin_parent.id,
+                self.executive_parent.id,
             },
         )
         parent_result = next(
@@ -431,9 +648,13 @@ class UserListingTests(TestCase):
         self.assertEqual(executive_response.status_code, 200, executive_response.content)
         self.assertEqual(dealer_response.status_code, 200, dealer_response.content)
         self.assertEqual(parent_response.status_code, 200, parent_response.content)
-        self.assertEqual(
+        self.assertCountEqual(
             [item["id"] for item in executive_response.json()["data"]["results"]],
-            [self.executive_parent.id],
+            [
+                self.admin_parent.id,
+                self.executive_parent.id,
+                self.dealer_parent.id,
+            ],
         )
         self.assertEqual(
             [item["id"] for item in dealer_response.json()["data"]["results"]],

@@ -282,6 +282,9 @@ class UserRegisterSerializer(serializers.ModelSerializer):
                 CustomUser.Role.EXECUTIVE,
             ):
                 dealer = requested_dealer
+                if created_by.role == CustomUser.Role.EXECUTIVE:
+                    validated_data["state"] = created_by.state or ""
+                    validated_data["district"] = created_by.district or ""
             elif requested_dealer is not None:
                 raise serializers.ValidationError({
                     "dealer": "You cannot assign this user to a dealer."

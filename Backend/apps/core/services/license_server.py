@@ -4,7 +4,7 @@ import requests
 from datetime import datetime
 
 from django.conf import settings
-from django.db.models import Count, Case, When, IntegerField
+from django.db.models import Count, Case, When, IntegerField, Q
 
 from ..models.profiles import UserProfile, DealerProfile
 from ..models.customuser import CustomUser
@@ -472,20 +472,17 @@ def _map_auth_status(raw_status, fallback):
 
 def _check_user_count_reduction(profile, new_total_user_count, new_parent_user_count, new_child_user_count):
 
-    user_admin = profile.user
+    parent_user = profile.user
 
     log_license_server.info(
-        f"Checking user count reduction for user_admin={user_admin.pk}: "
+        f"Checking user count reduction for parent_user={parent_user.pk}: "
         f"new_total={new_total_user_count}, new_parent={new_parent_user_count}, "
         f"new_child={new_child_user_count}"
     )
 
     stats = CustomUser.objects.filter(
-        user_admin=user_admin,
-        role__in=[
-            CustomUser.Role.PARENT_USER,
-            CustomUser.Role.CHILD_USER,
-        ],
+        Q(pk=parent_user.pk, role=CustomUser.Role.PARENT_USER)
+        | Q(parent_profile=parent_user, role=CustomUser.Role.CHILD_USER)
     ).aggregate(
         total=Count("id"),
         parent_user=Count(Case(When(role=CustomUser.Role.PARENT_USER,  then=1), output_field=IntegerField())),
@@ -493,7 +490,7 @@ def _check_user_count_reduction(profile, new_total_user_count, new_parent_user_c
     )
 
     log_license_server.info(
-        f"Current user stats for user_admin={user_admin.pk}: {stats}"
+        f"Current user stats for parent_user={parent_user.pk}: {stats}"
     )
 
     errors = []
@@ -518,7 +515,7 @@ def _check_user_count_reduction(profile, new_total_user_count, new_parent_user_c
 
     if errors:
         log_license_server.warning(
-            f"User count reduction rejected for user_admin={user_admin.pk}: {errors}"
+            f"User count reduction rejected for parent_user={parent_user.pk}: {errors}"
         )
 
     return len(errors) == 0, errors

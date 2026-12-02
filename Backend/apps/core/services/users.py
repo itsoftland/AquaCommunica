@@ -1,6 +1,7 @@
 import logging
 
 from django.db import transaction
+from django.db.models import Q
 from rest_framework.exceptions import PermissionDenied
 
 from ..models.customuser import CustomUser
@@ -24,17 +25,31 @@ def user_list(user):
         action_log.info(f"Listing users as superadmin: requested_by={user.id}")
 
         return CustomUser.objects.filter(
-            role__in=[
-                executive,
-                dealer,
-                production,
-                parent,
-                technician,
-            ],
-            created_by=user,
+            Q(
+                role__in=[
+                    executive,
+                    dealer,
+                    production,
+                    parent,
+                    technician,
+                ],
+                created_by=user,
+            )
+            | Q(role=parent, created_by__role=executive)
         )
 
-    if user.role in (executive, dealer):
+    if user.role == executive:
+
+        action_log.info(
+            f"Listing parent users by district: requested_by={user.id}, district={user.district}"
+        )
+
+        return CustomUser.objects.filter(
+            role=parent,
+            user_profile__district=user.district or "",
+        )
+
+    if user.role == dealer:
 
         action_log.info(
             f"Listing parent users: requested_by={user.id}, role={user.role}"

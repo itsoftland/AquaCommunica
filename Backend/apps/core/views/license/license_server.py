@@ -10,6 +10,7 @@ from ...permissions import LicensePermission
 from ...task import poll_user_profile_license
 from ...services.get_usr_profile import get_user_profile
 from ...models.profiles import UserProfile, DealerProfile
+from ...models.customuser import CustomUser
 from ...services.get_dlr_profile import get_dealer_profile
 from ...utlis.responses import success_response, error_response
 from ...serializers.profile import UserProfileDisplaySerializer
@@ -18,6 +19,16 @@ from ...services.license_server import _parse_license_date
 
 
 log_license_server = logging.getLogger('aquacommunica.licenseserver')
+
+
+def _can_manage_user_profile(user, profile):
+    if user.is_superadmin:
+        return True
+    if user.role in (CustomUser.Role.EXECUTIVE, CustomUser.Role.DEALER):
+        return profile.created_by_id == user.id
+    if user.role == CustomUser.Role.PARENT_USER:
+        return profile.user_id == user.id
+    return False
 
 
 class RegisterUserProfileWithLicenseServer(APIView):
@@ -37,6 +48,15 @@ class RegisterUserProfileWithLicenseServer(APIView):
             return error_response(
                 f"User Profile with ID = {pk} not found",
                 status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not _can_manage_user_profile(user, user_profile):
+            log_license_server.warning(
+                f"License registration forbidden: user {user.id} tried to register profile {pk}"
+            )
+            return error_response(
+                "You can only register profiles you created.",
+                status=status.HTTP_403_FORBIDDEN,
             )
 
         if user_profile.profile_id:
@@ -93,6 +113,15 @@ class RegisterDealerProfileWithLicenseServer(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        if not user.is_superadmin and dealer_profile.user_id != user.id:
+            log_license_server.warning(
+                f"Dealer license registration forbidden: user {user.id} tried to register profile {pk}"
+            )
+            return error_response(
+                "You can only register your own dealer profile.",
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         if dealer_profile.profile_id:
         
             log_license_server.info(f"Registration process stoped - this profile already registered. profile ID: {dealer_profile.profile_id}")
@@ -144,6 +173,15 @@ class ValidateUserProfileLicense(APIView):
                 return error_response(
                     message="user profile not found.",
                     status=status.HTTP_404_NOT_FOUND,
+                )
+
+            if not _can_manage_user_profile(user, profile):
+                log_license_server.warning(
+                    f"License validation forbidden: user {user.id} tried to validate profile {pk}"
+                )
+                return error_response(
+                    message="You can only validate profiles you created.",
+                    status=status.HTTP_403_FORBIDDEN,
                 )
 
             if not profile.profile_id:
@@ -206,39 +244,12 @@ class SyncUserProfileLicense(APIView):
             )
 
 
-        # Access Control
-        if user.is_user_admin:
-
-            if not user.user_profile or user.user_profile.id != profile.id:
-                log_license_server.warning(f"License sync preview forbidden: user {user.id} (admin) tried to sync profile {pk}")
-                return error_response(
-                    message="You can only sync your own profile.",
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-
-        elif user.is_executive:
-
-            if profile.created_by_id != user.id:
-                log_license_server.warning(f"License sync preview forbidden: user {user.id} (executive) tried to sync profile {pk}")
-                return error_response(
-                    message="You can only sync profiles you created.",
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-        
-        elif user.is_dealer:
-
-            if profile.created_by_id != user.id:
-                log_license_server.warning(f"License sync preview forbidden: user {user.id} (dealer) tried to sync profile {pk}")
-                return error_response(
-                    message="You can only sync profiles you created.",
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-
-        elif not user.is_superadmin:
-            log_license_server.warning(f"License sync preview forbidden: user {user.id} not authorized for profile {pk}")
-
+        if not _can_manage_user_profile(user, profile):
+            log_license_server.warning(
+                f"License sync preview forbidden: user {user.id} tried to sync profile {pk}"
+            )
             return error_response(
-                message="Not authorized.",
+                message="You can only sync profiles you created.",
                 status=status.HTTP_403_FORBIDDEN,
             )
 
@@ -305,38 +316,12 @@ class SyncUserProfileLicenseConfirm(APIView):
             )
 
 
-        if user.is_user_admin:
-        
-            if not user.user_profile or user.user_profile.id != profile.id:
-                log_license_server.warning(f"License sync confirm forbidden: user {user.id} tried to sync profile id: {pk} (not own profile)")
-                return error_response(
-                    message="You can only sync your own profile.",
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-
-        elif user.is_executive:
-
-            if profile.created_by_id != user.id:
-                log_license_server.warning(f"License sync confirm forbidden: user {user.id} did not create profile id: {pk}")
-                return error_response(
-                    message="You can only sync profiles you created.",
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-        
-        elif user.is_dealer:
-
-            if profile.created_by_id != user.id:
-                log_license_server.warning(f"License sync confirm forbidden: user {user.id} did not create profile id: {pk}")
-                return error_response(
-                    message="You can only sync profiles you created.",
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-
-        elif not user.is_superadmin:
-
-            log_license_server.warning(f"License sync confirm forbidden: user {user.id} not authorized for profile id: {pk}")
+        if not _can_manage_user_profile(user, profile):
+            log_license_server.warning(
+                f"License sync confirm forbidden: user {user.id} tried to sync profile {pk}"
+            )
             return error_response(
-                message="Not authorized.",
+                message="You can only sync profiles you created.",
                 status=status.HTTP_403_FORBIDDEN,
             )
 

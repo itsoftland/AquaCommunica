@@ -242,7 +242,7 @@ class UserProfileDetailes(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        if profile.created_by != request.user:
+        if not request.user.is_superadmin and profile.created_by != request.user:
 
             action_log.warning(
                 f"User profile fetch denied: id={pk}, "

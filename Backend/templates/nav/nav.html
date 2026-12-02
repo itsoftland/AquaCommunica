@@ -265,8 +265,10 @@ try {
     }
     if (["superadmin", "executive", "dealer", "parent_user"].includes(user.role)) {
         document.getElementById("user-link").hidden = false;
-        document.getElementById("device-link").hidden = false;
         document.getElementById("manage-label").hidden = false;
+    }
+    if (["superadmin", "executive", "parent_user"].includes(user.role)) {
+        document.getElementById("device-link").hidden = false;
     }
     if (["parent_user", "child_user"].includes(user.role)) {
         document.getElementById("tank-link").hidden = false;

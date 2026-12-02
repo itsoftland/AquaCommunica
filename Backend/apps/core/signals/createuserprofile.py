@@ -40,6 +40,8 @@ def create_user_profile(sender, instance, created, **kwargs):
                 user=instance,
                 client_type=client_type,
                 dealer=dealer_instance,
+                state=instance.state or "",
+                district=instance.district or "",
                 created_by=created_by_instance,
             )
 
