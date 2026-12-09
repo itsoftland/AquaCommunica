@@ -63,6 +63,8 @@ class ApkLoginViewTests(TestCase):
             password="test-password",
             role=CustomUser.Role.PRODUCTION,
             is_verified=True,
+            first_name="Taylor",
+            last_name="Ng",
         )
         request = self.factory.post(
             "/AQUACOMMUNICA/apk-1/login/",
@@ -86,6 +88,14 @@ class ApkLoginViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(login_response.data["data"]["otp_required"])
         self.assertIn("access", response.data["data"]["tokens"])
+        self.assertEqual(
+            response.data["data"]["user"]["first_name"],
+            "Taylor",
+        )
+        self.assertEqual(
+            response.data["data"]["user"]["last_name"],
+            "Ng",
+        )
         audit_log = AuditLog.objects.get(
             action=AuditLog.Action.LOGIN,
             object_id=str(user.pk),
