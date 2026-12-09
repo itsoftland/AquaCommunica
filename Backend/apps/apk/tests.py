@@ -13,6 +13,7 @@ from apps.core.models.device import Devices
 from apps.core.services.device_uuid_encryption import decrypt_device_uuid
 from .tasks import clear_expired_apk_login_otps
 from .views.apk.production.device import RegisterDeviceView
+from .views.apk.customer.user import CreateParentUserView
 from .views.apk.auth import (
     ApkLoginOtpVerifyView,
     ApkLoginView,
@@ -161,6 +162,81 @@ class ApkLoginViewTests(TestCase):
         response = ApkLoginView.as_view()(request)
 
         self.assertEqual(response.status_code, 403)
+
+
+class ApkParentUserRegistrationTests(TestCase):
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.data = {
+            "first_name": "Avery",
+            "last_name": "Patel",
+            "email": "avery@example.com",
+            "state": "Gujarat",
+            "district": "Ahmedabad",
+            "phone_number": "9876543210",
+            "address": "12 Example Road",
+            "pincode": "380001",
+            "gst_number": "GST123456",
+            "password": "secure-password",
+            "confirm_password": "secure-password",
+        }
+
+    def test_creates_parent_and_updates_profile_with_default_direct_type(self):
+        self.data["client_type"] = None
+        request = self.factory.post(
+            "/AQUACOMMUNICA/apk-1/create-parent-user/",
+            self.data,
+            format="json",
+        )
+
+        response = CreateParentUserView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        user = CustomUser.objects.get(email="avery@example.com")
+        profile = user.user_profile
+        self.assertEqual(user.role, CustomUser.Role.PARENT_USER)
+        self.assertTrue(user.check_password("secure-password"))
+        self.assertEqual(user.first_name, "Avery")
+        self.assertEqual(user.state, "Gujarat")
+        self.assertEqual(profile.first_name, "Avery")
+        self.assertEqual(profile.contact_email, "avery@example.com")
+        self.assertEqual(profile.phone_number, "9876543210")
+        self.assertEqual(profile.address, "12 Example Road")
+        self.assertEqual(profile.state, "Gujarat")
+        self.assertEqual(profile.district, "Ahmedabad")
+        self.assertEqual(profile.pincode, "380001")
+        self.assertEqual(profile.gst_number, "GST123456")
+        self.assertEqual(profile.client_type, "direct")
+
+    def test_accepts_dealer_client_type(self):
+        self.data["client_type"] = "dealer"
+        request = self.factory.post(
+            "/AQUACOMMUNICA/apk-1/create-parent-user/",
+            self.data,
+            format="json",
+        )
+
+        response = CreateParentUserView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            CustomUser.objects.get(email="avery@example.com").user_profile.client_type,
+            "dealer",
+        )
+
+    def test_rejects_mismatched_password_confirmation(self):
+        self.data["confirm_password"] = "different-password"
+        request = self.factory.post(
+            "/AQUACOMMUNICA/apk-1/create-parent-user/",
+            self.data,
+            format="json",
+        )
+
+        response = CreateParentUserView.as_view()(request)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(CustomUser.objects.filter(email="avery@example.com").exists())
 
 
 class ApkLogoutViewTests(TestCase):

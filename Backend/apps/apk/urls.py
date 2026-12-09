@@ -1,5 +1,6 @@
 from django.urls import path
 from .views.apk import auth
+from .views.apk.customer import user
 from .views.apk.production import device
 
 
@@ -8,6 +9,11 @@ urlpatterns = [
     path('login/', auth.ApkLoginView.as_view(), name="apk-login"),
     path('login/verify-otp/', auth.ApkLoginOtpVerifyView.as_view(), name="apk-login-verify-otp"),
     path('logout/', auth.ApkLogoutView.as_view(), name="apk-logout"),
+    path(
+        'create-parent-user/',
+        user.CreateParentUserView.as_view(),
+        name="apk-create-parent-user",
+    ),
 
     # device
     path('register-device/', device.RegisterDeviceView.as_view(), name='register_device'),
