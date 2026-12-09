@@ -1,6 +1,6 @@
 from django.apps import AppConfig
 
 
-class ProductionApkConfig(AppConfig):
+class ApkConfig(AppConfig):
     default_auto_field = 'django.db.models.BigAutoField'
-    name = 'apps.production_apk'
+    name = 'apps.apk'

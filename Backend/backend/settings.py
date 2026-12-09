@@ -62,7 +62,7 @@ INSTALLED_APPS = [
     # Custom apps
     'apps.core.apps.CoreConfig',
     'apps.frontend.apps.FrontendConfig',
-    'apps.production_apk.apps.ProductionApkConfig',
+    'apps.apk.apps.ApkConfig',
     'apps.mqtt.apps.MqttConfig',
 ]
 
@@ -414,4 +414,23 @@ CELERY_BROKER_URL = env("CELERY_BROKER_URL", default="redis://localhost:6379/0")
 CELERY_RESULT_BACKEND = "django-db"
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
 CELERY_TIMEZONE = 'Asia/Kolkata'  # Set to your local time
+
+CELERY_BEAT_SCHEDULE = {
+    "clear-expired-apk-login-otps": {
+        "task": "apps.apk.tasks.clear_expired_apk_login_otps",
+        "schedule": 60.0,
+    },
+}
+
+EMAIL_BACKEND = env(
+    "EMAIL_BACKEND",
+    default="django.core.mail.backends.smtp.EmailBackend",
+)
+EMAIL_HOST = env("EMAIL_HOST", default="")
+EMAIL_PORT = env.int("EMAIL_PORT", default=587)
+EMAIL_HOST_USER = env("EMAIL_HOST_USER", default="")
+EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", default="")
+EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=True)
+EMAIL_USE_SSL = env.bool("EMAIL_USE_SSL", default=False)
+DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="")
 

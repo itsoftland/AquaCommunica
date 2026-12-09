@@ -1,4 +1,5 @@
 import logging
+import uuid
 
 from rest_framework import serializers
 
@@ -9,6 +10,11 @@ from apps.core.models.device import Devices
 
 
 class RegisterDeviceSerializer(serializers.ModelSerializer):
+    uuid = serializers.CharField(
+        required=False,
+        allow_blank=False,
+        max_length=36,
+    )
     secert_code = serializers.CharField(
         max_length=10,
         allow_blank=False,
@@ -25,7 +31,15 @@ class RegisterDeviceSerializer(serializers.ModelSerializer):
             'secert_code',
             'device_type',
         ]
-        read_only_fields = ['id', 'uuid']
+        read_only_fields = ['id']
+
+    def validate_uuid(self, value):
+        try:
+            return str(uuid.UUID(value))
+        except ValueError as exc:
+            raise serializers.ValidationError(
+                "Provide a valid device UUID."
+            ) from exc
 
     def validate_serial_number(self, value):
         value = value.strip()

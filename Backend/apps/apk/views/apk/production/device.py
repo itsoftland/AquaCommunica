@@ -7,7 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from apps.core.utlis.responses import error_response, success_response
 from apps.core.models.audit import AuditLog
 from apps.core.utlis.audit import record_audit
-from ...serializers.device import RegisterDeviceSerializer
+from ....serializers.production.device import RegisterDeviceSerializer
 
 log_device = logging.getLogger('aquacommunica.devicelog')
 

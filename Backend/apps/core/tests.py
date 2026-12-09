@@ -15,7 +15,7 @@ from apps.core.models.device import Devices, DeviceType
 from apps.core.models.profiles import UserProfile
 from apps.core.models.tank import Tank, TankStatus
 from apps.core.permissions import IsSuperAdmin, LicensePermission
-from apps.core.serializers.auth import UserRegisterSerializer
+from apps.core.serializers.auth import LoginSerializer, UserRegisterSerializer
 from apps.core.serializers.tank import TankDeviceConfigSerializer
 from apps.core.services.users import user_list
 from apps.core.views.license.license_server import (
@@ -34,6 +34,27 @@ def request_for(user):
     request = APIRequestFactory().get("/")
     request.user = user
     return request
+
+
+class LoginSerializerTests(TestCase):
+
+    def test_existing_login_still_creates_session_tokens(self):
+        user = make_user(
+            "serializer-login@example.com",
+            CustomUser.Role.PRODUCTION,
+            is_verified=True,
+        )
+        serializer = LoginSerializer(data={
+            "email": user.email,
+            "password": "pw12345!x",
+        })
+
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(serializer.validated_data["user"].pk, user.pk)
+        self.assertIn("access", serializer.validated_data)
+        self.assertIn("refresh", serializer.validated_data)
+        user.refresh_from_db()
+        self.assertIsNotNone(user.session_id)
 
 
 class ErrorLogCaptureTests(TestCase):

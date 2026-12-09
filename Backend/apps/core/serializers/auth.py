@@ -37,7 +37,7 @@ class LoginSerializer(serializers.Serializer):
     # Set to true once the user confirms logging out the other device.
     force = serializers.BooleanField(required=False, default=False)
 
-    def validate(self, attrs):
+    def authenticate_user(self, attrs):
         email = attrs.get("email")
         password = attrs.get("password")
 
@@ -53,6 +53,11 @@ class LoginSerializer(serializers.Serializer):
             raise AuthenticationFailed(
                 "Invalid email or password."
             )
+
+        return user
+
+    def validate_user(self, user, attrs):
+        email = user.email
 
         if not user.is_active:
 
@@ -109,6 +114,7 @@ class LoginSerializer(serializers.Serializer):
             log_auth.info("login blocked, session already active | email=%s", email)
             raise SessionAlreadyActive()
 
+    def create_login_session(self, user):
         # A new session invalidates tokens issued to any other device.
         session_id = user.start_new_session()
 
@@ -120,6 +126,11 @@ class LoginSerializer(serializers.Serializer):
             "refresh": str(refresh),
             "access": str(refresh.access_token),
         }
+
+    def validate(self, attrs):
+        user = self.authenticate_user(attrs)
+        self.validate_user(user, attrs)
+        return self.create_login_session(user)
 
 
 

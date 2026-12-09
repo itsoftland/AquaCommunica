@@ -82,6 +82,25 @@ class CustomUser(AbstractUser):
     # Identifies the single active login session; embedded in every JWT.
     session_id = models.CharField(max_length=64, null=True, blank=True, editable=False)
 
+    apk_login_otp = models.CharField(
+        max_length=4,
+        null=True,
+        blank=True,
+        editable=False,
+    )
+    apk_login_otp_expires_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+    )
+    apk_login_uid = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+        editable=False,
+    )
+    apk_login_force = models.BooleanField(default=False, editable=False)
+
     created_at = models.DateTimeField(auto_now_add=True)
 
     updated_at = models.DateTimeField(auto_now=True)

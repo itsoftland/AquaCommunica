@@ -1,0 +1,285 @@
+from datetime import timedelta
+
+from django.core import mail
+from django.test import TestCase
+from django.test.utils import override_settings
+from django.utils import timezone
+from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from apps.core.models.audit import AuditLog
+from apps.core.models.customuser import CustomUser
+from apps.core.models.device import Devices
+from apps.core.services.device_uuid_encryption import decrypt_device_uuid
+from .tasks import clear_expired_apk_login_otps
+from .views.apk.production.device import RegisterDeviceView
+from .views.apk.auth import (
+    ApkLoginOtpVerifyView,
+    ApkLoginView,
+    ApkLogoutView,
+)
+
+
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    DEFAULT_FROM_EMAIL="noreply@example.com",
+)
+class ApkLoginViewTests(TestCase):
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+
+    def test_valid_credentials_send_otp_without_starting_session(self):
+        user = CustomUser.objects.create_user(
+            email="apk-production@example.com",
+            password="test-password",
+            role=CustomUser.Role.PRODUCTION,
+            is_verified=True,
+        )
+        request = self.factory.post(
+            "/AQUACOMMUNICA/apk-1/login/",
+            {"email": user.email, "password": "test-password"},
+            format="json",
+        )
+
+        response = ApkLoginView.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["data"]["otp_required"])
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn(user.email, mail.outbox[0].to)
+
+        user.refresh_from_db()
+        self.assertRegex(user.apk_login_otp, r"^\d{4}$")
+        self.assertGreater(
+            user.apk_login_otp_expires_at,
+            timezone.now() + timedelta(minutes=4),
+        )
+        self.assertIsNone(user.session_id)
+
+    def test_login_records_device_uid(self):
+        user = CustomUser.objects.create_user(
+            email="apk-device@example.com",
+            password="test-password",
+            role=CustomUser.Role.PRODUCTION,
+            is_verified=True,
+        )
+        request = self.factory.post(
+            "/AQUACOMMUNICA/apk-1/login/",
+            {
+                "email": user.email,
+                "password": "test-password",
+                "uid": "device-uid-001",
+            },
+            format="json",
+        )
+
+        login_response = ApkLoginView.as_view()(request)
+        user.refresh_from_db()
+        verify_request = self.factory.post(
+            "/AQUACOMMUNICA/apk-1/login/verify-otp/",
+            {"email": user.email, "otp": user.apk_login_otp},
+            format="json",
+        )
+        response = ApkLoginOtpVerifyView.as_view()(verify_request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(login_response.data["data"]["otp_required"])
+        self.assertIn("access", response.data["data"]["tokens"])
+        audit_log = AuditLog.objects.get(
+            action=AuditLog.Action.LOGIN,
+            object_id=str(user.pk),
+        )
+        self.assertEqual(
+            audit_log.new_values,
+            {"device_uid": "device-uid-001"},
+        )
+        user.refresh_from_db()
+        self.assertIsNone(user.apk_login_otp)
+
+    def test_expired_otp_is_cleared_and_rejected(self):
+        user = CustomUser.objects.create_user(
+            email="apk-expired@example.com",
+            password="test-password",
+            role=CustomUser.Role.PRODUCTION,
+            is_verified=True,
+            apk_login_otp="0123",
+            apk_login_otp_expires_at=timezone.now() - timedelta(seconds=1),
+        )
+        request = self.factory.post(
+            "/AQUACOMMUNICA/apk-1/login/verify-otp/",
+            {"email": user.email, "otp": "0123"},
+            format="json",
+        )
+
+        response = ApkLoginOtpVerifyView.as_view()(request)
+
+        self.assertEqual(response.status_code, 401)
+        user.refresh_from_db()
+        self.assertIsNone(user.apk_login_otp)
+
+    def test_cleanup_task_clears_expired_otps(self):
+        user = CustomUser.objects.create_user(
+            email="apk-cleanup@example.com",
+            password="test-password",
+            role=CustomUser.Role.PRODUCTION,
+            apk_login_otp="0456",
+            apk_login_otp_expires_at=timezone.now() - timedelta(seconds=1),
+            apk_login_uid="device-uid-002",
+            apk_login_force=True,
+        )
+
+        self.assertEqual(clear_expired_apk_login_otps(), 1)
+        user.refresh_from_db()
+        self.assertIsNone(user.apk_login_otp)
+        self.assertIsNone(user.apk_login_uid)
+        self.assertFalse(user.apk_login_force)
+
+    def test_superadmin_cannot_login(self):
+        user = CustomUser.objects.create_user(
+            email="apk-superadmin@example.com",
+            password="test-password",
+            role=CustomUser.Role.SUPERADMIN,
+            is_verified=True,
+        )
+        request = self.factory.post(
+            "/AQUACOMMUNICA/apk-1/login/",
+            {"email": user.email, "password": "test-password"},
+            format="json",
+        )
+
+        response = ApkLoginView.as_view()(request)
+
+        self.assertEqual(response.status_code, 403)
+
+
+class ApkLogoutViewTests(TestCase):
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.user = CustomUser.objects.create_user(
+            email="apk-logout@example.com",
+            password="test-password",
+            role=CustomUser.Role.PRODUCTION,
+            is_verified=True,
+        )
+        self.user.start_new_session()
+
+    def test_logout_blacklists_refresh_token_and_ends_session(self):
+        refresh = RefreshToken.for_user(self.user)
+        refresh["session_id"] = self.user.session_id
+        request = self.factory.post(
+            "/AQUACOMMUNICA/apk-1/logout/",
+            {"refresh": str(refresh)},
+            format="json",
+        )
+        force_authenticate(request, user=self.user)
+
+        response = ApkLogoutView.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.user.refresh_from_db()
+        self.assertIsNone(self.user.session_id)
+
+
+class RegisterDeviceViewTests(TestCase):
+
+    def setUp(self):
+        self.production_user = CustomUser.objects.create_user(
+            email="production@example.com",
+            password="test-password",
+            role=CustomUser.Role.PRODUCTION,
+        )
+
+    def test_registration_returns_generated_uuid_and_secret_code(self):
+        request = APIRequestFactory().post(
+            "/AQUACOMMUNICA/apk-1/register-device/",
+            {
+                "serial_number": "device-001",
+                "device_type": "transmitter",
+                "secert_code": "1234567890",
+            },
+            format="json",
+        )
+        force_authenticate(request, user=self.production_user)
+
+        response = RegisterDeviceView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        device = Devices.objects.get(serial_number="device-001")
+        self.assertEqual(response.data["data"]["uuid"], str(device.uuid))
+        self.assertTrue(device.uuid.startswith("v1$"))
+        self.assertRegex(
+            decrypt_device_uuid(device.uuid, "1234567890"),
+            r"^[0-9a-f-]{36}$",
+        )
+        self.assertNotIn("secert_code", response.data["data"])
+        audit_log = AuditLog.objects.get(
+            action=AuditLog.Action.CREATE,
+            object_id=str(device.pk),
+        )
+        self.assertNotIn("secert_code", audit_log.new_values)
+
+    def test_registration_accepts_and_encrypts_client_uuid(self):
+        client_uuid = "11111111-2222-4333-8444-555555555555"
+        request = APIRequestFactory().post(
+            "/AQUACOMMUNICA/apk-1/register-device/",
+            {
+                "uuid": client_uuid,
+                "serial_number": "device-with-client-uuid",
+                "device_type": "transmitter",
+                "secert_code": "1234567890",
+            },
+            format="json",
+        )
+        force_authenticate(request, user=self.production_user)
+
+        response = RegisterDeviceView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        device = Devices.objects.get(serial_number="device-with-client-uuid")
+        self.assertEqual(response.data["data"]["uuid"], str(device.uuid))
+        self.assertTrue(device.uuid.startswith("v1$"))
+        self.assertEqual(
+            decrypt_device_uuid(device.uuid, "1234567890"),
+            client_uuid,
+        )
+
+    def test_registration_rejects_invalid_client_uuid(self):
+        request = APIRequestFactory().post(
+            "/AQUACOMMUNICA/apk-1/register-device/",
+            {
+                "uuid": "not-a-uuid",
+                "serial_number": "device-with-invalid-uuid",
+                "secert_code": "1234567890",
+            },
+            format="json",
+        )
+        force_authenticate(request, user=self.production_user)
+
+        response = RegisterDeviceView.as_view()(request)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            Devices.objects.filter(
+                serial_number="device-with-invalid-uuid"
+            ).exists()
+        )
+
+    def test_registration_requires_secret_code(self):
+        request = APIRequestFactory().post(
+            "/AQUACOMMUNICA/apk-1/register-device/",
+            {
+                "serial_number": "device-without-secret",
+                "device_type": "transmitter",
+            },
+            format="json",
+        )
+        force_authenticate(request, user=self.production_user)
+
+        response = RegisterDeviceView.as_view()(request)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            Devices.objects.filter(serial_number="device-without-secret").exists()
+        )
