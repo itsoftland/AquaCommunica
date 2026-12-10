@@ -16,6 +16,11 @@ urlpatterns = [
         name="apk-create-parent-user",
     ),
     path(
+        'dashboard/',
+        user.ApkDashboardView.as_view(),
+        name="apk-dashboard",
+    ),
+    path(
         'check-device-serial/',
         customer_device.CheckDeviceSerialView.as_view(),
         name="apk-check-device-serial",

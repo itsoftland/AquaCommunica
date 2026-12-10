@@ -10,10 +10,11 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from apps.core.models.audit import AuditLog
 from apps.core.models.customuser import CustomUser
 from apps.core.models.device import Devices
+from apps.core.models.tank import Tank
 from apps.core.services.device_uuid_encryption import decrypt_device_uuid
 from .tasks import clear_expired_apk_login_otps
 from .views.apk.production.device import RegisterDeviceView
-from .views.apk.customer.user import CreateParentUserView
+from .views.apk.customer.user import ApkDashboardView, CreateParentUserView
 from .views.apk.customer.device import CheckDeviceSerialView
 from .views.apk.auth import (
     ApkLoginOtpVerifyView,
@@ -262,6 +263,138 @@ class ApkParentUserRegistrationTests(TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertFalse(CustomUser.objects.filter(email="avery@example.com").exists())
+
+
+class ApkDashboardViewTests(TestCase):
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.parent = CustomUser.objects.create_user(
+            email="dashboard-parent@example.com",
+            password="test-password",
+            role=CustomUser.Role.PARENT_USER,
+        )
+        self.child = CustomUser.objects.create_user(
+            email="dashboard-child@example.com",
+            password="test-password",
+            role=CustomUser.Role.CHILD_USER,
+            parent_profile=self.parent,
+        )
+        self.other_parent = CustomUser.objects.create_user(
+            email="dashboard-other-parent@example.com",
+            password="test-password",
+            role=CustomUser.Role.PARENT_USER,
+        )
+        Devices.objects.create(
+            serial_number="dashboard-device-001",
+            device_type="receiver",
+            user_profile=self.parent.user_profile,
+            secert_code="dash001",
+        )
+        Devices.objects.create(
+            serial_number="dashboard-device-002",
+            device_type="gateway",
+            user_profile=self.parent.user_profile,
+            secert_code="dash002",
+        )
+        Devices.objects.create(
+            serial_number="other-parent-device",
+            device_type="transmitter",
+            user_profile=self.other_parent.user_profile,
+            secert_code="dash003",
+        )
+
+    def get_dashboard(self, user):
+        request = self.factory.get("/AQUACOMMUNICA/apk/dashboard/")
+        force_authenticate(request, user=user)
+        return ApkDashboardView.as_view()(request)
+
+    def test_parent_receives_count_and_its_allocated_devices(self):
+        response = self.get_dashboard(self.parent)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"]["no_of_devices_mapped"], 2)
+        self.assertEqual(response.data["data"]["tanks"], [])
+        self.assertCountEqual(
+            response.data["data"]["mapped_devices"],
+            [
+                {"serial_number": "dashboard-device-001", "device_type": "receiver"},
+                {"serial_number": "dashboard-device-002", "device_type": "gateway"},
+            ],
+        )
+
+    def test_child_receives_parent_profile_devices(self):
+        Tank.objects.create(
+            name="Parent tank",
+            user_profile=self.parent.user_profile,
+            capacity_litres=900,
+        )
+        response = self.get_dashboard(self.child)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"]["no_of_devices_mapped"], 2)
+        self.assertEqual(response.data["data"]["tanks"][0]["name"], "Parent tank")
+        self.assertNotIn(
+            "other-parent-device",
+            [
+                device["serial_number"]
+                for device in response.data["data"]["mapped_devices"]
+            ],
+        )
+
+    def test_parent_receives_tank_details(self):
+        Tank.objects.create(
+            name="Dashboard tank",
+            user_profile=self.parent.user_profile,
+            capacity_litres=1500,
+            location="North field",
+            current_level_precent="42.50",
+            is_active=True,
+        )
+
+        response = self.get_dashboard(self.parent)
+
+        self.assertEqual(response.status_code, 200)
+        tank_data = response.data["data"]["tanks"][0]
+        self.assertEqual(
+            {
+                key: value
+                for key, value in tank_data.items()
+                if key != "created_at"
+            },
+            {
+                "id": Tank.objects.get(name="Dashboard tank").id,
+                "name": "Dashboard tank",
+                "capacity_litres": 1500,
+                "low_level_thresholds": 20,
+                "high_level_thresholds": 90,
+                "current_level_precent": "42.50",
+                "status": "offline",
+                "last_reading_at": None,
+                "location": "North field",
+                "is_active": True,
+            },
+        )
+        self.assertTrue(tank_data["created_at"])
+
+    def test_other_roles_receive_demo_dashboard_data(self):
+        production = CustomUser.objects.create_user(
+            email="dashboard-production@example.com",
+            password="test-password",
+            role=CustomUser.Role.PRODUCTION,
+        )
+
+        response = self.get_dashboard(production)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["data"],
+            {
+                "no_of_devices_mapped": 0,
+                "mapped_devices": [],
+                "tanks": [],
+            },
+        )
 
 
 class ApkLogoutViewTests(TestCase):

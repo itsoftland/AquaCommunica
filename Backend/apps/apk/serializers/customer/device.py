@@ -1,6 +1,7 @@
 from rest_framework import serializers
 
 from apps.core.models.device import Devices
+from apps.core.models.tank import Tank
 
 
 class CheckDeviceSerialSerializer(serializers.Serializer):
@@ -16,3 +17,35 @@ class DeviceSerialLookupResponseSerializer(serializers.Serializer):
     serial_number = serializers.CharField(read_only=True)
     device_type = serializers.CharField(read_only=True)
     encrypted_uuid = serializers.CharField(source="uuid", read_only=True)
+
+
+class ApkDashboardDeviceSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Devices
+        fields = ("serial_number", "device_type")
+        read_only_fields = fields
+
+
+class ApkDashboardTankSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Tank
+        fields = (
+            "id",
+            "name",
+            "capacity_litres",
+            "low_level_thresholds",
+            "high_level_thresholds",
+            "current_level_precent",
+            "status",
+            "last_reading_at",
+            "location",
+            "is_active",
+            "created_at",
+        )
+        read_only_fields = fields
+
+
+class ApkDashboardResponseSerializer(serializers.Serializer):
+    no_of_devices_mapped = serializers.IntegerField()
+    mapped_devices = ApkDashboardDeviceSerializer(many=True)
+    tanks = ApkDashboardTankSerializer(many=True)

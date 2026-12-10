@@ -1,10 +1,16 @@
 from rest_framework import status
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.views import APIView
 
-from apps.core.utlis.responses import success_response
+from apps.core.models.customuser import CustomUser
+from apps.core.utlis.responses import error_response, success_response
 
 from ....serializers.auth import ApkParentUserRegisterSerializer
+from ....serializers.customer.device import ApkDashboardResponseSerializer
+from ....services.dashboard import (
+    ParentUserProfileNotFoundError,
+    get_apk_dashboard_data,
+)
 
 
 class CreateParentUserView(APIView):
@@ -41,4 +47,52 @@ class CreateParentUserView(APIView):
                 },
             },
             status=status.HTTP_201_CREATED,
+        )
+
+
+
+class ApkDashboardView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        if user.role == CustomUser.Role.PARENT_USER:
+            parent_user = user
+        elif user.role == CustomUser.Role.CHILD_USER:
+            parent_user = user.parent_profile
+        else:
+            serializer = ApkDashboardResponseSerializer({
+                "no_of_devices_mapped": 0,
+                "mapped_devices": [],
+                "tanks": [],
+            })
+            return success_response(
+                "Demo dashboard data fetched successfully.",
+                serializer.data,
+                status=status.HTTP_200_OK,
+            )
+
+        if parent_user is None:
+            return error_response(
+                "Parent user profile not found.",
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            dashboard_data = get_apk_dashboard_data(parent_user)
+        except ParentUserProfileNotFoundError:
+            return error_response(
+                "Parent user profile not found.",
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        serializer = ApkDashboardResponseSerializer({
+            "no_of_devices_mapped": len(dashboard_data["devices"]),
+            "mapped_devices": dashboard_data["devices"],
+            "tanks": dashboard_data["tanks"],
+        })
+        return success_response(
+            "Dashboard data fetched successfully.",
+            serializer.data,
+            status=status.HTTP_200_OK,
         )
