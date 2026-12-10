@@ -277,7 +277,7 @@ class RegisterDeviceViewTests(TestCase):
             role=CustomUser.Role.PRODUCTION,
         )
 
-    def test_registration_returns_generated_uuid_and_secret_code(self):
+    def test_registration_requires_uuid(self):
         request = APIRequestFactory().post(
             "/AQUACOMMUNICA/apk-1/register-device/",
             {
@@ -291,20 +291,8 @@ class RegisterDeviceViewTests(TestCase):
 
         response = RegisterDeviceView.as_view()(request)
 
-        self.assertEqual(response.status_code, 201)
-        device = Devices.objects.get(serial_number="device-001")
-        self.assertEqual(response.data["data"]["uuid"], str(device.uuid))
-        self.assertTrue(device.uuid.startswith("v1$"))
-        self.assertRegex(
-            decrypt_device_uuid(device.uuid, "1234567890"),
-            r"^[0-9a-f-]{36}$",
-        )
-        self.assertNotIn("secert_code", response.data["data"])
-        audit_log = AuditLog.objects.get(
-            action=AuditLog.Action.CREATE,
-            object_id=str(device.pk),
-        )
-        self.assertNotIn("secert_code", audit_log.new_values)
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Devices.objects.filter(serial_number="device-001").exists())
 
     def test_registration_accepts_and_encrypts_client_uuid(self):
         client_uuid = "11111111-2222-4333-8444-555555555555"
@@ -324,12 +312,17 @@ class RegisterDeviceViewTests(TestCase):
 
         self.assertEqual(response.status_code, 201)
         device = Devices.objects.get(serial_number="device-with-client-uuid")
-        self.assertEqual(response.data["data"]["uuid"], str(device.uuid))
+        self.assertEqual(response.data["data"]["uuid"], client_uuid)
         self.assertTrue(device.uuid.startswith("v1$"))
         self.assertEqual(
             decrypt_device_uuid(device.uuid, "1234567890"),
             client_uuid,
         )
+        audit_log = AuditLog.objects.get(
+            action=AuditLog.Action.CREATE,
+            object_id=str(device.pk),
+        )
+        self.assertEqual(audit_log.new_values["uuid"], str(device.uuid))
 
     def test_registration_rejects_invalid_client_uuid(self):
         request = APIRequestFactory().post(
@@ -356,6 +349,7 @@ class RegisterDeviceViewTests(TestCase):
         request = APIRequestFactory().post(
             "/AQUACOMMUNICA/apk-1/register-device/",
             {
+                "uuid": "11111111-2222-4333-8444-555555555555",
                 "serial_number": "device-without-secret",
                 "device_type": "transmitter",
             },
@@ -369,3 +363,137 @@ class RegisterDeviceViewTests(TestCase):
         self.assertFalse(
             Devices.objects.filter(serial_number="device-without-secret").exists()
         )
+
+    def test_registration_accepts_multiple_devices_in_one_request(self):
+        request = APIRequestFactory().post(
+            "/AQUACOMMUNICA/apk-1/register-device/",
+            [
+                {
+                    "uuid": "11111111-2222-4333-8444-555555555555",
+                    "serial_number": "bulk-device-001",
+                    "device_type": "transmitter",
+                    "secert_code": "1234567890",
+                },
+                {
+                    "uuid": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                    "serial_number": "bulk-device-002",
+                    "device_type": "receiver",
+                    "secert_code": "0987654321",
+                },
+            ],
+            format="json",
+        )
+        force_authenticate(request, user=self.production_user)
+
+        response = RegisterDeviceView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(len(response.data["data"]["created"]), 2)
+        self.assertEqual(response.data["data"]["errors"], [])
+        self.assertEqual(
+            set(Devices.objects.values_list("serial_number", flat=True)),
+            {"bulk-device-001", "bulk-device-002"},
+        )
+        self.assertEqual(
+            AuditLog.objects.filter(
+                action=AuditLog.Action.CREATE,
+                user=self.production_user,
+            ).count(),
+            2,
+        )
+        for item in response.data["data"]["created"]:
+            self.assertNotIn("secert_code", item)
+        self.assertEqual(
+            [item["uuid"] for item in response.data["data"]["created"]],
+            [
+                "11111111-2222-4333-8444-555555555555",
+                "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            ],
+        )
+
+    def test_invalid_device_in_batch_is_skipped(self):
+        request = APIRequestFactory().post(
+            "/AQUACOMMUNICA/apk-1/register-device/",
+            [
+                {
+                    "uuid": "11111111-2222-4333-8444-555555555555",
+                    "serial_number": "valid-device",
+                    "device_type": "transmitter",
+                    "secert_code": "1234567890",
+                },
+                {
+                    "serial_number": "invalid-device",
+                    "device_type": "transmitter",
+                    "secert_code": "1234567890",
+                },
+            ],
+            format="json",
+        )
+        force_authenticate(request, user=self.production_user)
+
+        response = RegisterDeviceView.as_view()(request)
+
+        self.assertEqual(response.status_code, 207)
+        self.assertEqual(Devices.objects.count(), 1)
+        self.assertEqual(
+            response.data["data"]["created"][0]["serial_number"],
+            "valid-device",
+        )
+        self.assertEqual(response.data["data"]["errors"][0]["index"], 1)
+        self.assertIn("uuid", response.data["data"]["errors"][0]["errors"])
+
+    def test_batch_rejects_duplicate_serial_numbers(self):
+        request = APIRequestFactory().post(
+            "/AQUACOMMUNICA/apk-1/register-device/",
+            [
+                {
+                    "uuid": "11111111-2222-4333-8444-555555555555",
+                    "serial_number": "duplicate-device",
+                    "device_type": "transmitter",
+                    "secert_code": "1234567890",
+                },
+                {
+                    "uuid": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                    "serial_number": "duplicate-device",
+                    "device_type": "receiver",
+                    "secert_code": "0987654321",
+                },
+            ],
+            format="json",
+        )
+        force_authenticate(request, user=self.production_user)
+
+        response = RegisterDeviceView.as_view()(request)
+
+        self.assertEqual(response.status_code, 207)
+        self.assertEqual(Devices.objects.count(), 1)
+        self.assertEqual(len(response.data["data"]["created"]), 1)
+        self.assertEqual(response.data["data"]["errors"][0]["index"], 1)
+
+    def test_batch_rejects_duplicate_uuids(self):
+        request = APIRequestFactory().post(
+            "/AQUACOMMUNICA/apk-1/register-device/",
+            [
+                {
+                    "uuid": "11111111-2222-4333-8444-555555555555",
+                    "serial_number": "uuid-device-001",
+                    "device_type": "transmitter",
+                    "secert_code": "1234567890",
+                },
+                {
+                    "uuid": "11111111-2222-4333-8444-555555555555",
+                    "serial_number": "uuid-device-002",
+                    "device_type": "receiver",
+                    "secert_code": "0987654321",
+                },
+            ],
+            format="json",
+        )
+        force_authenticate(request, user=self.production_user)
+
+        response = RegisterDeviceView.as_view()(request)
+
+        self.assertEqual(response.status_code, 207)
+        self.assertEqual(Devices.objects.count(), 1)
+        self.assertEqual(len(response.data["data"]["created"]), 1)
+        self.assertEqual(response.data["data"]["errors"][0]["index"], 1)

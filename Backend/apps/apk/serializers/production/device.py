@@ -8,10 +8,9 @@ from django.db import transaction
 from apps.core.models.device import Devices
 
 
-
 class RegisterDeviceSerializer(serializers.ModelSerializer):
     uuid = serializers.CharField(
-        required=False,
+        required=True,
         allow_blank=False,
         max_length=36,
     )
