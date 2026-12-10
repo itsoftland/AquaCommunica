@@ -14,6 +14,7 @@ from apps.core.services.device_uuid_encryption import decrypt_device_uuid
 from .tasks import clear_expired_apk_login_otps
 from .views.apk.production.device import RegisterDeviceView
 from .views.apk.customer.user import CreateParentUserView
+from .views.apk.customer.device import CheckDeviceSerialView
 from .views.apk.auth import (
     ApkLoginOtpVerifyView,
     ApkLoginView,
@@ -521,3 +522,118 @@ class RegisterDeviceViewTests(TestCase):
         self.assertEqual(Devices.objects.count(), 1)
         self.assertEqual(len(response.data["data"]["created"]), 1)
         self.assertEqual(response.data["data"]["errors"][0]["index"], 1)
+
+
+class CheckDeviceSerialViewTests(TestCase):
+
+    def setUp(self):
+        self.parent_user = CustomUser.objects.create_user(
+            email="device-lookup-parent@example.com",
+            password="test-password",
+            role=CustomUser.Role.PARENT_USER,
+        )
+        self.factory = APIRequestFactory()
+
+    def post_lookup(self, data, user=None):
+        request = self.factory.post(
+            "/AQUACOMMUNICA/apk/check-device-serial/",
+            data,
+            format="json",
+        )
+        if user is not None:
+            force_authenticate(request, user=user)
+        return CheckDeviceSerialView.as_view()(request)
+
+    def test_returns_stored_encrypted_uuid_for_unmapped_device(self):
+        device = Devices.objects.create(
+            serial_number="lookup-device-001",
+            uuid="11111111-2222-4333-8444-555555555555",
+            device_type="receiver",
+            secert_code="lookup001",
+        )
+
+        response = self.post_lookup(
+            {"serial_number": "lookup-device-001"},
+            self.parent_user,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["data"],
+            {
+                "serial_number": "lookup-device-001",
+                "device_type": "receiver",
+                "encrypted_uuid": device.uuid,
+            },
+        )
+        self.assertTrue(response.data["data"]["encrypted_uuid"].startswith("v1$"))
+
+    def test_returns_not_found_for_unknown_serial_number(self):
+        response = self.post_lookup(
+            {"serial_number": "unknown-device"},
+            self.parent_user,
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            response.data["message"],
+            "Device serial number is invalid.",
+        )
+
+    def test_rejects_mapped_device_by_profile_or_allocation_status(self):
+        Devices.objects.create(
+            serial_number="mapped-to-customer",
+            uuid="11111111-2222-4333-8444-555555555555",
+            secert_code="lookup001",
+            user_profile=self.parent_user.user_profile,
+        )
+        Devices.objects.create(
+            serial_number="mapped-to-dealer",
+            uuid="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            secert_code="lookup002",
+            allocation_status="assigned_to_dealer",
+        )
+
+        for serial_number in ("mapped-to-customer", "mapped-to-dealer"):
+            with self.subTest(serial_number=serial_number):
+                response = self.post_lookup(
+                    {"serial_number": serial_number},
+                    self.parent_user,
+                )
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(
+                    response.data["message"],
+                    "Device is already mapped to a user or dealer.",
+                )
+
+    def test_rejects_child_and_non_parent_roles(self):
+        child_user = CustomUser.objects.create_user(
+            email="device-lookup-child@example.com",
+            password="test-password",
+            role=CustomUser.Role.CHILD_USER,
+            parent_profile=self.parent_user,
+            created_by=self.parent_user,
+        )
+        production_user = CustomUser.objects.create_user(
+            email="device-lookup-production@example.com",
+            password="test-password",
+            role=CustomUser.Role.PRODUCTION,
+        )
+
+        for user in (child_user, production_user):
+            with self.subTest(role=user.role):
+                response = self.post_lookup(
+                    {"serial_number": "anything"},
+                    user=user,
+                )
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(
+                    response.data["message"],
+                    "Only parent users can check device serial numbers.",
+                )
+
+    def test_requires_a_serial_number(self):
+        response = self.post_lookup({}, self.parent_user)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("serial_number", response.data["data"])

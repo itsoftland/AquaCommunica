@@ -1,6 +1,7 @@
 from django.urls import path
 from .views.apk import auth
 from .views.apk.customer import user
+from .views.apk.customer import device as customer_device
 from .views.apk.production import device
 
 
@@ -13,6 +14,11 @@ urlpatterns = [
         'create-parent-user/',
         user.CreateParentUserView.as_view(),
         name="apk-create-parent-user",
+    ),
+    path(
+        'check-device-serial/',
+        customer_device.CheckDeviceSerialView.as_view(),
+        name="apk-check-device-serial",
     ),
 
     # device
