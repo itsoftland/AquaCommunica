@@ -16,7 +16,7 @@ log_auth = logging.getLogger('aquacommunica.authlog')
 
 
 class ApkLoginSerializer(LoginSerializer):
-    """Validate APK credentials before sending a login OTP."""
+    """Validate APK credentials and determine whether OTP is required."""
 
     uid = serializers.CharField(required=False, allow_blank=False, max_length=255)
 
@@ -37,6 +37,10 @@ class ApkLoginSerializer(LoginSerializer):
             "user": user,
             "uid": attrs.get("uid"),
             "force": attrs.get("force", False),
+            "otp_required": user.role in (
+                CustomUser.Role.PARENT_USER,
+                CustomUser.Role.CHILD_USER,
+            ),
         }
 
 
@@ -70,6 +74,13 @@ class ApkLoginOtpVerifySerializer(LoginSerializer):
             raise PermissionDenied(
                 "Super administrators cannot log in to this app."
             )
+
+        if user.role not in (
+            CustomUser.Role.PARENT_USER,
+            CustomUser.Role.CHILD_USER,
+        ):
+            self._clear_otp(user)
+            raise AuthenticationFailed("Invalid or expired login OTP.")
 
         force = user.apk_login_force
         self.validate_user(user, {"force": force})

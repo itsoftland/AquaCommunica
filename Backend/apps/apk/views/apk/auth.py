@@ -47,6 +47,43 @@ class ApkLoginView(APIView):
 
         data = serializer.validated_data
         user = data["user"]
+        if not data["otp_required"]:
+            session = serializer.create_login_session(user)
+            device_uid = data.get("uid")
+
+            log_auth.info(
+                "APK login successful without OTP | user_id=%s | "
+                "email=%s | role=%s | device_uid=%s",
+                user.id, user.email, user.role, device_uid,
+            )
+            record_audit(
+                request,
+                AuditLog.Action.LOGIN,
+                user=user,
+                instance=user,
+                description=f"User {user.email} logged in (apk)",
+                new_values={"device_uid": device_uid} if device_uid else None,
+            )
+
+            return success_response(
+                "Login successful",
+                {
+                    "otp_required": False,
+                    "user": {
+                        "id": user.id,
+                        "email": user.email,
+                        "first_name": user.first_name,
+                        "last_name": user.last_name,
+                        "role": user.role,
+                        "is_verified": user.is_verified,
+                    },
+                    "tokens": {
+                        "refresh": session["refresh"],
+                        "access": session["access"],
+                    },
+                },
+            )
+
         if (
             not settings.DEFAULT_FROM_EMAIL
             or (

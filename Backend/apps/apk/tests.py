@@ -30,7 +30,7 @@ class ApkLoginViewTests(TestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
 
-    def test_valid_credentials_send_otp_without_starting_session(self):
+    def test_non_parent_or_child_login_returns_tokens_without_otp(self):
         user = CustomUser.objects.create_user(
             email="apk-production@example.com",
             password="test-password",
@@ -46,23 +46,18 @@ class ApkLoginViewTests(TestCase):
         response = ApkLoginView.as_view()(request)
 
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.data["data"]["otp_required"])
-        self.assertEqual(len(mail.outbox), 1)
-        self.assertIn(user.email, mail.outbox[0].to)
-
+        self.assertFalse(response.data["data"]["otp_required"])
+        self.assertIn("access", response.data["data"]["tokens"])
+        self.assertEqual(mail.outbox, [])
         user.refresh_from_db()
-        self.assertRegex(user.apk_login_otp, r"^\d{4}$")
-        self.assertGreater(
-            user.apk_login_otp_expires_at,
-            timezone.now() + timedelta(minutes=4),
-        )
-        self.assertIsNone(user.session_id)
+        self.assertIsNone(user.apk_login_otp)
+        self.assertIsNotNone(user.session_id)
 
-    def test_login_records_device_uid(self):
+    def test_child_user_login_sends_otp_and_records_device_uid(self):
         user = CustomUser.objects.create_user(
             email="apk-device@example.com",
             password="test-password",
-            role=CustomUser.Role.PRODUCTION,
+            role=CustomUser.Role.CHILD_USER,
             is_verified=True,
             first_name="Taylor",
             last_name="Ng",
@@ -79,6 +74,9 @@ class ApkLoginViewTests(TestCase):
 
         login_response = ApkLoginView.as_view()(request)
         user.refresh_from_db()
+        self.assertTrue(login_response.data["data"]["otp_required"])
+        self.assertRegex(user.apk_login_otp, r"^\d{4}$")
+        self.assertEqual(len(mail.outbox), 1)
         verify_request = self.factory.post(
             "/AQUACOMMUNICA/apk-1/login/verify-otp/",
             {"email": user.email, "otp": user.apk_login_otp},
@@ -107,6 +105,32 @@ class ApkLoginViewTests(TestCase):
         )
         user.refresh_from_db()
         self.assertIsNone(user.apk_login_otp)
+
+    def test_parent_user_login_sends_otp(self):
+        user = CustomUser.objects.create_user(
+            email="apk-parent@example.com",
+            password="test-password",
+            role=CustomUser.Role.PARENT_USER,
+            is_verified=True,
+        )
+        profile = user.user_profile
+        profile.is_profile_active = True
+        profile.validity_to_date = timezone.localdate() + timedelta(days=1)
+        profile.save(update_fields=["is_profile_active", "validity_to_date"])
+        request = self.factory.post(
+            "/AQUACOMMUNICA/apk-1/login/",
+            {"email": user.email, "password": "test-password"},
+            format="json",
+        )
+
+        response = ApkLoginView.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["data"]["otp_required"])
+        self.assertEqual(len(mail.outbox), 1)
+        user.refresh_from_db()
+        self.assertRegex(user.apk_login_otp, r"^\d{4}$")
+        self.assertIsNone(user.session_id)
 
     def test_expired_otp_is_cleared_and_rejected(self):
         user = CustomUser.objects.create_user(
