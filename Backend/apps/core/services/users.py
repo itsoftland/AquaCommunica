@@ -36,6 +36,10 @@ def user_list(user):
                 created_by=user,
             )
             | Q(role=parent, created_by__role=executive)
+            | Q(
+                role=parent,
+                user_profile__client_type=UserProfile.ClientType.DIRECT,
+            )
         )
 
     if user.role == executive:

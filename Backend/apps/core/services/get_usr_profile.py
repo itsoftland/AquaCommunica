@@ -1,6 +1,5 @@
 import logging
 
-from django.db.models import Q
 from rest_framework.exceptions import PermissionDenied
 
 from ..models.profiles import UserProfile, CustomUser
@@ -33,8 +32,7 @@ def get_user_profiles_list(user):
 
     if user.is_superadmin:
         return UserProfile.objects.filter(
-            Q(created_by=user)
-            | Q(created_by__role=CustomUser.Role.EXECUTIVE)
+            client_type=UserProfile.ClientType.DIRECT
         )
 
     if user.role in (CustomUser.Role.DEALER, CustomUser.Role.EXECUTIVE):

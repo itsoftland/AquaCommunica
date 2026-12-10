@@ -359,7 +359,7 @@ class ExecutiveUserListTests(TestCase):
 
 class SuperAdminCustomerListTests(TestCase):
 
-    def test_superadmin_lists_and_opens_executive_created_customer_profiles(self):
+    def test_superadmin_lists_all_direct_profiles_and_opens_them(self):
         superadmin = make_user("customer-list-sa@x.com", CustomUser.Role.SUPERADMIN)
         executive = make_user(
             "customer-list-exec@x.com",
@@ -381,6 +381,13 @@ class SuperAdminCustomerListTests(TestCase):
             CustomUser.Role.PARENT_USER,
             created_by=dealer,
         )
+        dealer_customer.user_profile.client_type = UserProfile.ClientType.DEALER
+        dealer_customer.user_profile.save(update_fields=["client_type"])
+        dealer_direct_customer = make_user(
+            "dealer-direct-customer@x.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=dealer,
+        )
         superadmin_customer = make_user(
             "superadmin-customer@x.com",
             CustomUser.Role.PARENT_USER,
@@ -396,6 +403,7 @@ class SuperAdminCustomerListTests(TestCase):
         }
         self.assertIn(executive_customer.user_profile.id, profile_ids)
         self.assertIn(superadmin_customer.user_profile.id, profile_ids)
+        self.assertIn(dealer_direct_customer.user_profile.id, profile_ids)
         self.assertNotIn(dealer_customer.user_profile.id, profile_ids)
 
         request = APIRequestFactory().get("/")
@@ -729,10 +737,22 @@ class UserListingTests(TestCase):
             CustomUser.Role.PARENT_USER,
             created_by=self.executive,
         )
+        self.executive_parent.user_profile.client_type = UserProfile.ClientType.DEALER
+        self.executive_parent.user_profile.save(update_fields=["client_type"])
         self.dealer_parent = make_user(
             "list-parent-dealer@example.com",
             CustomUser.Role.PARENT_USER,
             created_by=self.dealer,
+        )
+        self.dealer_non_direct_parent = make_user(
+            "list-parent-dealer-nondirect@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.dealer,
+        )
+        self.dealer_non_direct_parent.user_profile.client_type = UserProfile.ClientType.DEALER
+        self.dealer_non_direct_parent.user_profile.district = "Other District"
+        self.dealer_non_direct_parent.user_profile.save(
+            update_fields=["client_type", "district"]
         )
         self.child = make_user(
             "list-child@example.com",
@@ -762,7 +782,12 @@ class UserListingTests(TestCase):
                 self.technician.id,
                 self.admin_parent.id,
                 self.executive_parent.id,
+                self.dealer_parent.id,
             },
+        )
+        self.assertNotIn(
+            self.dealer_non_direct_parent.id,
+            {item["id"] for item in results},
         )
         parent_result = next(
             item for item in results if item["id"] == self.admin_parent.id
@@ -785,9 +810,12 @@ class UserListingTests(TestCase):
                 self.dealer_parent.id,
             ],
         )
-        self.assertEqual(
+        self.assertCountEqual(
             [item["id"] for item in dealer_response.json()["data"]["results"]],
-            [self.dealer_parent.id],
+            [
+                self.dealer_parent.id,
+                self.dealer_non_direct_parent.id,
+            ],
         )
         self.assertEqual(
             [item["id"] for item in parent_response.json()["data"]["results"]],
