@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.core import mail
 from django.test import TestCase
 from django.test.utils import override_settings
+from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -17,6 +18,7 @@ from .tasks import clear_expired_apk_login_otps
 from .views.apk.production.device import RegisterDeviceView
 from .views.apk.customer.user import ApkDashboardView, CreateParentUserView
 from .views.apk.customer.device import CheckDeviceSerialView, DeviceConfigDetailsView
+from .views.apk.customer.tank import ApkCreateTankView
 from .views.apk.auth import (
     ApkLoginOtpVerifyView,
     ApkLoginView,
@@ -286,13 +288,13 @@ class ApkDashboardViewTests(TestCase):
             password="test-password",
             role=CustomUser.Role.PARENT_USER,
         )
-        Devices.objects.create(
+        self.parent_device_one = Devices.objects.create(
             serial_number="dashboard-device-001",
             device_type="receiver",
             user_profile=self.parent.user_profile,
             secert_code="dash001",
         )
-        Devices.objects.create(
+        self.parent_device_two = Devices.objects.create(
             serial_number="dashboard-device-002",
             device_type="gateway",
             user_profile=self.parent.user_profile,
@@ -319,8 +321,16 @@ class ApkDashboardViewTests(TestCase):
         self.assertCountEqual(
             response.data["data"]["mapped_devices"],
             [
-                {"serial_number": "dashboard-device-001", "device_type": "receiver"},
-                {"serial_number": "dashboard-device-002", "device_type": "gateway"},
+                {
+                    "id": self.parent_device_one.id,
+                    "serial_number": "dashboard-device-001",
+                    "device_type": "receiver",
+                },
+                {
+                    "id": self.parent_device_two.id,
+                    "serial_number": "dashboard-device-002",
+                    "device_type": "gateway",
+                },
             ],
         )
 
@@ -362,8 +372,16 @@ class ApkDashboardViewTests(TestCase):
         self.assertCountEqual(
             response.data["data"]["mapped_devices"],
             [
-                {"serial_number": "dashboard-device-001", "device_type": "receiver"},
-                {"serial_number": "dashboard-device-002", "device_type": "gateway"},
+                {
+                    "id": self.parent_device_one.id,
+                    "serial_number": "dashboard-device-001",
+                    "device_type": "receiver",
+                },
+                {
+                    "id": self.parent_device_two.id,
+                    "serial_number": "dashboard-device-002",
+                    "device_type": "gateway",
+                },
             ],
         )
         self.assertEqual(response.data["data"]["tanks"], [])
@@ -421,6 +439,83 @@ class ApkDashboardViewTests(TestCase):
                 "tanks": [],
             },
         )
+
+
+class ApkCreateTankViewTests(TestCase):
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.parent = CustomUser.objects.create_user(
+            email="apk-create-tank-parent@example.com",
+            password="test-password",
+            role=CustomUser.Role.PARENT_USER,
+        )
+        self.transmitter = Devices.objects.create(
+            serial_number="apk-create-tank-transmitter",
+            device_type="transmitter",
+            user_profile=self.parent.user_profile,
+            secert_code="tanktx001",
+        )
+
+    def post_tank(self, user, data):
+        request = self.factory.post(
+            reverse("apk-create-tank"),
+            data,
+            format="json",
+        )
+        force_authenticate(request, user=user)
+        return ApkCreateTankView.as_view()(request)
+
+    def test_parent_can_create_tank_for_own_profile(self):
+        response = self.post_tank(
+            self.parent,
+            {
+                "name": "APK tank",
+                "transmitter": self.transmitter.pk,
+                "capacity_litres": 750,
+                "low_level_thresholds": 20,
+                "high_level_thresholds": 90,
+                "location": "North field",
+            },
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        tank = Tank.objects.get(pk=response.data["data"]["id"])
+        self.assertEqual(tank.name, "APK tank")
+        self.assertEqual(tank.user_profile, self.parent.user_profile)
+        self.assertEqual(tank.created_by, self.parent)
+        self.assertEqual(tank.transmitter, self.transmitter)
+
+    def test_only_parent_users_can_create_tanks(self):
+        for role in (
+            CustomUser.Role.SUPERADMIN,
+            CustomUser.Role.CHILD_USER,
+            CustomUser.Role.EXECUTIVE,
+            CustomUser.Role.DEALER,
+            CustomUser.Role.DEALER_EXECUTIVE,
+            CustomUser.Role.PRODUCTION,
+            CustomUser.Role.TECHNICIAN,
+        ):
+            with self.subTest(role=role):
+                user = CustomUser.objects.create_user(
+                    email=f"apk-create-tank-{role}@example.com",
+                    password="test-password",
+                    role=role,
+                )
+                response = self.post_tank(
+                    user,
+                    {
+                        "name": "Denied tank",
+                        "transmitter": self.transmitter.pk,
+                        "capacity_litres": 750,
+                        "low_level_thresholds": 20,
+                        "high_level_thresholds": 90,
+                    },
+                )
+
+                self.assertEqual(response.status_code, 403, response.data)
+
+        self.assertFalse(Tank.objects.exists())
 
 
 class ApkLogoutViewTests(TestCase):

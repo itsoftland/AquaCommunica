@@ -47,7 +47,7 @@ class DeviceConfigResponseSerializer(serializers.Serializer):
 class ApkDashboardDeviceSerializer(serializers.ModelSerializer):
     class Meta:
         model = Devices
-        fields = ("serial_number", "device_type")
+        fields = ("id", "serial_number", "device_type")
         read_only_fields = fields
 
 

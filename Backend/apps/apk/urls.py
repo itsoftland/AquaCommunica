@@ -2,6 +2,7 @@ from django.urls import path
 from .views.apk import auth
 from .views.apk.customer import user
 from .views.apk.customer import device as customer_device
+from .views.apk.customer import tank as customer_tank
 from .views.apk.production import device
 
 
@@ -19,6 +20,11 @@ urlpatterns = [
         'dashboard/',
         user.ApkDashboardView.as_view(),
         name="apk-dashboard",
+    ),
+    path(
+        'create-tank/',
+        customer_tank.ApkCreateTankView.as_view(),
+        name="apk-create-tank",
     ),
     path(
         'check-device-serial/',
