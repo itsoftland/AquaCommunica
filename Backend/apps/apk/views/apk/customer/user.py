@@ -6,9 +6,13 @@ from apps.core.models.customuser import CustomUser
 from apps.core.utlis.responses import error_response, success_response
 
 from ....serializers.auth import ApkParentUserRegisterSerializer
-from ....serializers.customer.device import ApkDashboardResponseSerializer
+from ....serializers.customer.device import (
+    ApkDashboardResponseSerializer,
+    ApkDashboardUserInfoSerializer,
+)
 from ....services.dashboard import (
     ParentUserProfileNotFoundError,
+    get_apk_dealer_executive_dashboard_devices,
     get_apk_executive_dashboard_devices,
     get_apk_dashboard_data,
 )
@@ -67,6 +71,32 @@ class ApkDashboardView(APIView):
                 "no_of_devices_mapped": len(devices),
                 "mapped_devices": devices,
                 "tanks": [],
+                "user_info": None,
+            })
+            return success_response(
+                "Dashboard data fetched successfully.",
+                serializer.data,
+                status=status.HTTP_200_OK,
+            )
+        elif user.role == CustomUser.Role.DEALER_EXECUTIVE:
+            devices = get_apk_dealer_executive_dashboard_devices(user)
+            serializer = ApkDashboardResponseSerializer({
+                "user_info": {
+                    "first_name": user.first_name,
+                    "last_name": user.last_name,
+                    "email": user.email,
+                    "phone_number": None,
+                    "state": user.state,
+                    "district": user.district,
+                    "gst_number": None,
+                    "client_type": None,
+                    "dealer": user.dealer_id,
+                    "validity_from_date": None,
+                    "validity_to_date": None,
+                },
+                "no_of_devices_mapped": len(devices),
+                "mapped_devices": devices,
+                "tanks": [],
             })
             return success_response(
                 "Dashboard data fetched successfully.",
@@ -78,6 +108,7 @@ class ApkDashboardView(APIView):
                 "no_of_devices_mapped": 0,
                 "mapped_devices": [],
                 "tanks": [],
+                "user_info": None,
             })
             return success_response(
                 "Demo dashboard data fetched successfully.",
@@ -103,6 +134,9 @@ class ApkDashboardView(APIView):
             "no_of_devices_mapped": len(dashboard_data["devices"]),
             "mapped_devices": dashboard_data["devices"],
             "tanks": dashboard_data["tanks"],
+            "user_info": ApkDashboardUserInfoSerializer(
+                dashboard_data["profile"]
+            ).data,
         })
         return success_response(
             "Dashboard data fetched successfully.",

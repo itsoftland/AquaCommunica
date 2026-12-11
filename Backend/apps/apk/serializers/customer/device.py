@@ -1,6 +1,7 @@
 from rest_framework import serializers
 
 from apps.core.models.device import Devices
+from apps.core.models.profiles import UserProfile
 from apps.core.models.tank import Tank
 
 
@@ -52,11 +53,20 @@ class ApkDashboardDeviceSerializer(serializers.ModelSerializer):
 
 
 class ApkDashboardTankSerializer(serializers.ModelSerializer):
+    transmitter_id = serializers.IntegerField(read_only=True, allow_null=True)
+    transmitter_serial_number = serializers.CharField(
+        source="transmitter.serial_number",
+        read_only=True,
+        allow_null=True,
+    )
+
     class Meta:
         model = Tank
         fields = (
             "id",
             "name",
+            "transmitter_id",
+            "transmitter_serial_number",
             "capacity_litres",
             "low_level_thresholds",
             "high_level_thresholds",
@@ -70,7 +80,34 @@ class ApkDashboardTankSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class ApkDashboardUserInfoSerializer(serializers.ModelSerializer):
+    email = serializers.EmailField(source="user.email", read_only=True)
+    dealer = serializers.IntegerField(
+        source="dealer_id",
+        read_only=True,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = UserProfile
+        fields = (
+            "first_name",
+            "last_name",
+            "email",
+            "phone_number",
+            "state",
+            "district",
+            "gst_number",
+            "client_type",
+            "dealer",
+            "validity_from_date",
+            "validity_to_date",
+        )
+        read_only_fields = fields
+
+
 class ApkDashboardResponseSerializer(serializers.Serializer):
+    user_info = serializers.DictField(allow_null=True)
     no_of_devices_mapped = serializers.IntegerField()
     mapped_devices = ApkDashboardDeviceSerializer(many=True)
     tanks = ApkDashboardTankSerializer(many=True)

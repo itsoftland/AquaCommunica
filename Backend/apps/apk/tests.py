@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import date, timedelta
 
 from django.core import mail
 from django.test import TestCase
@@ -345,6 +345,14 @@ class ApkDashboardViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["data"]["no_of_devices_mapped"], 2)
         self.assertEqual(response.data["data"]["tanks"][0]["name"], "Parent tank")
+        self.assertEqual(
+            response.data["data"]["user_info"]["email"],
+            self.parent.email,
+        )
+        self.assertIsNone(response.data["data"]["tanks"][0]["transmitter_id"])
+        self.assertIsNone(
+            response.data["data"]["tanks"][0]["transmitter_serial_number"]
+        )
         self.assertNotIn(
             "other-parent-device",
             [
@@ -385,11 +393,116 @@ class ApkDashboardViewTests(TestCase):
             ],
         )
         self.assertEqual(response.data["data"]["tanks"], [])
+        self.assertIsNone(response.data["data"]["user_info"])
+
+    def test_dealer_executive_receives_own_info_and_scoped_devices(self):
+        dealer = CustomUser.objects.create_user(
+            email="dashboard-scoped-dealer@example.com",
+            password="test-password",
+            role=CustomUser.Role.DEALER,
+        )
+        dealer_executive = CustomUser.objects.create_user(
+            email="dashboard-dealer-executive@example.com",
+            password="test-password",
+            role=CustomUser.Role.DEALER_EXECUTIVE,
+            first_name="District",
+            last_name="Executive",
+            state="Example State",
+            district="North",
+            dealer=dealer,
+        )
+        self.parent.user_profile.dealer = dealer
+        self.parent.user_profile.district = "North"
+        self.parent.user_profile.save(update_fields=["dealer", "district"])
+        self.other_parent.user_profile.dealer = dealer
+        self.other_parent.user_profile.district = "South"
+        self.other_parent.user_profile.save(update_fields=["dealer", "district"])
+
+        other_dealer = CustomUser.objects.create_user(
+            email="dashboard-other-dealer@example.com",
+            password="test-password",
+            role=CustomUser.Role.DEALER,
+        )
+        outside_parent = CustomUser.objects.create_user(
+            email="dashboard-outside-parent@example.com",
+            password="test-password",
+            role=CustomUser.Role.PARENT_USER,
+        )
+        outside_parent.user_profile.dealer = other_dealer
+        outside_parent.user_profile.district = "North"
+        outside_parent.user_profile.save(update_fields=["dealer", "district"])
+        Devices.objects.create(
+            serial_number="dashboard-outside-device",
+            device_type="transmitter",
+            user_profile=outside_parent.user_profile,
+            secert_code="dash004",
+        )
+
+        response = self.get_dashboard(dealer_executive)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"]["no_of_devices_mapped"], 2)
+        self.assertCountEqual(
+            response.data["data"]["mapped_devices"],
+            [
+                {
+                    "id": self.parent_device_one.id,
+                    "serial_number": "dashboard-device-001",
+                    "device_type": "receiver",
+                },
+                {
+                    "id": self.parent_device_two.id,
+                    "serial_number": "dashboard-device-002",
+                    "device_type": "gateway",
+                },
+            ],
+        )
+        self.assertEqual(
+            response.data["data"]["user_info"],
+            {
+                "first_name": "District",
+                "last_name": "Executive",
+                "email": dealer_executive.email,
+                "phone_number": None,
+                "state": "Example State",
+                "district": "North",
+                "gst_number": None,
+                "client_type": None,
+                "dealer": dealer.id,
+                "validity_from_date": None,
+                "validity_to_date": None,
+            },
+        )
 
     def test_parent_receives_tank_details(self):
+        dealer = CustomUser.objects.create_user(
+            email="dashboard-dealer@example.com",
+            password="test-password",
+            role=CustomUser.Role.DEALER,
+        )
+        profile = self.parent.user_profile
+        profile.first_name = "Dashboard"
+        profile.last_name = "Parent"
+        profile.phone_number = "5551234567"
+        profile.state = "Example State"
+        profile.district = "Example District"
+        profile.gst_number = "GST123456"
+        profile.client_type = UserProfile.ClientType.DEALER
+        profile.dealer = dealer
+        profile.validity_from_date = date(2026, 1, 1)
+        profile.validity_to_date = date(2026, 12, 31)
+        profile.save()
+
+        transmitter = Devices.objects.create(
+            serial_number="dashboard-tank-transmitter",
+            device_type="transmitter",
+            user_profile=self.parent.user_profile,
+            secert_code="dashtx001",
+        )
         Tank.objects.create(
             name="Dashboard tank",
             user_profile=self.parent.user_profile,
+            transmitter=transmitter,
             capacity_litres=1500,
             location="North field",
             current_level_precent="42.50",
@@ -399,7 +512,27 @@ class ApkDashboardViewTests(TestCase):
         response = self.get_dashboard(self.parent)
 
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            list(response.data["data"].keys())[0],
+            "user_info",
+        )
         tank_data = response.data["data"]["tanks"][0]
+        self.assertEqual(
+            response.data["data"]["user_info"],
+            {
+                "first_name": "Dashboard",
+                "last_name": "Parent",
+                "email": self.parent.email,
+                "phone_number": "5551234567",
+                "state": "Example State",
+                "district": "Example District",
+                "gst_number": "GST123456",
+                "client_type": "dealer",
+                "dealer": dealer.id,
+                "validity_from_date": "2026-01-01",
+                "validity_to_date": "2026-12-31",
+            },
+        )
         self.assertEqual(
             {
                 key: value
@@ -409,6 +542,8 @@ class ApkDashboardViewTests(TestCase):
             {
                 "id": Tank.objects.get(name="Dashboard tank").id,
                 "name": "Dashboard tank",
+                "transmitter_id": transmitter.id,
+                "transmitter_serial_number": "dashboard-tank-transmitter",
                 "capacity_litres": 1500,
                 "low_level_thresholds": 20,
                 "high_level_thresholds": 90,
@@ -437,6 +572,7 @@ class ApkDashboardViewTests(TestCase):
                 "no_of_devices_mapped": 0,
                 "mapped_devices": [],
                 "tanks": [],
+                "user_info": None,
             },
         )
 
