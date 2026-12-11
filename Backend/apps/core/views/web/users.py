@@ -6,7 +6,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework import status
 from django.db import transaction
 
-from ...permissions import CanDeleteUser
+from ...permissions import CanDeleteUser, CanSetUserPassword
 from ...services.get_usr_profile import get_user
 from ...services.users import (
     promote_child_to_parent,
@@ -383,7 +383,7 @@ class ChangePassword(APIView):
 class AdminChangeUserPassword(APIView):
     """Change another user's password without needing their current one."""
 
-    permission_classes = [IsAuthenticated, CanDeleteUser, ]
+    permission_classes = [IsAuthenticated, CanSetUserPassword, ]
 
     def post(self, request, pk):
 

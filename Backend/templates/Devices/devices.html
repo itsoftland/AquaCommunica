@@ -38,7 +38,7 @@
         }
         if (!res.ok) return toLogin();
         const body = await res.json();
-        if (!["superadmin", "parent_user", "executive", "dealer"].includes(body.data.user.role)) {
+        if (!["superadmin", "parent_user", "executive", "dealer", "dealer_executive"].includes(body.data.user.role)) {
             return window.location.replace("{% url 'dashboard' %}");
         }
         if (body.data.user.role === "parent_user") document.getElementById("f-alloc-label").hidden = true;

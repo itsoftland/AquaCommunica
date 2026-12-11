@@ -35,16 +35,22 @@
         }
         if (!res.ok) return toLogin();
         const body = await res.json();
-        // only super admins, dealers and executives may view this page
-        if (!["superadmin", "dealer", "executive"].includes(body.data.user.role)) {
+        // Only customer managers and their dealer executives may view this page.
+        if (!["superadmin", "dealer", "executive", "dealer_executive"].includes(body.data.user.role)) {
             return window.location.replace("{% url 'dashboard' %}");
         }
+        currentUserRole = body.data.user.role;
     } catch (_) {
         return toLogin();
+    }
+    if (currentUserRole === "dealer_executive") {
+        document.querySelector(".add-btn").hidden = true;
     }
     document.getElementById("auth-guard-style").remove();
     loadCustomers();
 })();
+
+let currentUserRole = "";
 
 function toast(msg, type) {
     type = type || (/fail|error|unable|invalid|denied/i.test(msg) ? "error" : "success");
@@ -549,7 +555,7 @@ async function loadCustomers(url = currentUrl) {
     document.getElementById("pager-prev").disabled = !prevUrl;
     document.getElementById("pager-next").disabled = !nextUrl;
     const filtered = url.includes("?");
-    if (!rows.length) return message(filtered ? "No customers match the selected filters. Try clearing them." : "No customers yet. Click \"+ Add Customer\" to create one.");
+    if (!rows.length) return message(filtered ? "No customers match the selected filters. Try clearing them." : currentUserRole === "dealer_executive" ? "No customers yet." : "No customers yet. Click \"+ Add Customer\" to create one.");
 
     document.getElementById("customer-table").classList.remove("is-loading");
     body.innerHTML = "";
@@ -586,19 +592,21 @@ async function loadCustomers(url = currentUrl) {
         statusCell.textContent = "";
         statusCell.appendChild(badge);
         const actionTd = document.createElement("td");
-        const btn = document.createElement("button");
-        btn.className = "action-btn license-btn";
-        if (p.authentication_status === "Approved") {
-            btn.textContent = "Sync License";
-            btn.onclick = () => openSyncModal(p.id, btn);
-        } else if (p.profile_id) {
-            btn.textContent = "Validate License";
-            btn.onclick = () => validateThenSync(p.id, btn);
-        } else {
-            btn.textContent = "Register License";
-            btn.onclick = () => licenseAction(REGISTER_URL, p.id, btn);
+        if (currentUserRole !== "dealer_executive") {
+            const btn = document.createElement("button");
+            btn.className = "action-btn license-btn";
+            if (p.authentication_status === "Approved") {
+                btn.textContent = "Sync License";
+                btn.onclick = () => openSyncModal(p.id, btn);
+            } else if (p.profile_id) {
+                btn.textContent = "Validate License";
+                btn.onclick = () => validateThenSync(p.id, btn);
+            } else {
+                btn.textContent = "Register License";
+                btn.onclick = () => licenseAction(REGISTER_URL, p.id, btn);
+            }
+            actionTd.appendChild(btn);
         }
-        actionTd.appendChild(btn);
         tr.appendChild(actionTd);
         const profileTd = document.createElement("td");
         const viewBtn = document.createElement("button");
@@ -607,13 +615,16 @@ async function loadCustomers(url = currentUrl) {
         viewBtn.setAttribute("aria-label", "View details");
         viewBtn.innerHTML = ICON_VIEW;
         viewBtn.onclick = () => openDetailModal(p.id);
-        const editBtn = document.createElement("button");
-        editBtn.className = "icon-btn";
-        editBtn.title = "Update profile";
-        editBtn.setAttribute("aria-label", "Update profile");
-        editBtn.innerHTML = ICON_EDIT;
-        editBtn.onclick = () => openEditModal(p);
-        profileTd.append(viewBtn, editBtn);
+        profileTd.appendChild(viewBtn);
+        if (currentUserRole !== "dealer_executive") {
+            const editBtn = document.createElement("button");
+            editBtn.className = "icon-btn";
+            editBtn.title = "Update profile";
+            editBtn.setAttribute("aria-label", "Update profile");
+            editBtn.innerHTML = ICON_EDIT;
+            editBtn.onclick = () => openEditModal(p);
+            profileTd.appendChild(editBtn);
+        }
         tr.appendChild(profileTd);
         body.appendChild(tr);
     }

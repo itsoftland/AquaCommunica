@@ -25,17 +25,25 @@ def get_user(pk):
 
 def get_user_profiles_list(user):
 
-    roles = [
-        CustomUser.Role.DEALER,
-        CustomUser.Role.EXECUTIVE,
-    ]
-
     if user.is_superadmin:
         return UserProfile.objects.filter(
             client_type=UserProfile.ClientType.DIRECT
         )
 
-    if user.role in (CustomUser.Role.DEALER, CustomUser.Role.EXECUTIVE):
+    if user.role == CustomUser.Role.DEALER_EXECUTIVE:
+        if not user.dealer_id:
+            return UserProfile.objects.none()
+
+        return UserProfile.objects.filter(
+            dealer_id=user.dealer_id,
+            district=user.district or "",
+            client_type=UserProfile.ClientType.DEALER,
+        )
+
+    if user.role in (
+        CustomUser.Role.DEALER,
+        CustomUser.Role.EXECUTIVE,
+    ):
 
         user_created_profiles = UserProfile.objects.filter(
             created_by=user
@@ -48,3 +56,18 @@ def get_user_profiles_list(user):
     )
 
     raise PermissionDenied("You do not have permission to view user profiles.")
+
+
+def can_view_user_profile(user, profile):
+    if user.is_superadmin:
+        return True
+
+    if user.role == CustomUser.Role.DEALER_EXECUTIVE:
+        return bool(
+            user.dealer_id
+            and profile.dealer_id == user.dealer_id
+            and profile.district == (user.district or "")
+            and profile.client_type == UserProfile.ClientType.DEALER
+        )
+
+    return profile.created_by_id == user.id

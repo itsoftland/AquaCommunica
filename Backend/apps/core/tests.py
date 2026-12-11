@@ -4,7 +4,7 @@ from unittest.mock import patch
 from django.test import TestCase
 from django.http import HttpResponse
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.exceptions import custom_exception_handler
@@ -322,6 +322,65 @@ class ExecutiveCustomerLocationTests(TestCase):
         self.assertEqual(customer.district, executive.district)
         self.assertEqual(customer.user_profile.state, executive.state)
         self.assertEqual(customer.user_profile.district, executive.district)
+
+
+class DealerExecutiveCreationTests(TestCase):
+
+    def setUp(self):
+        self.dealer = make_user(
+            "dealer-executive-owner@x.com",
+            CustomUser.Role.DEALER,
+        )
+
+    def payload(self, **overrides):
+        data = {
+            "email": "dealer-executive@x.com",
+            "password": "pw12345!x",
+            "password_confirm": "pw12345!x",
+            "role": CustomUser.Role.DEALER_EXECUTIVE,
+            "state": "Maharashtra",
+            "district": "Pune",
+        }
+        data.update(overrides)
+        return data
+
+    def test_dealer_creates_dealer_executive_with_location(self):
+        serializer = UserRegisterSerializer(
+            data=self.payload(state=" Maharashtra ", district=" Pune "),
+            context={"request": request_for(self.dealer)},
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
+        dealer_executive = serializer.save()
+
+        self.assertEqual(dealer_executive.role, CustomUser.Role.DEALER_EXECUTIVE)
+        self.assertEqual(dealer_executive.dealer, self.dealer)
+        self.assertEqual(dealer_executive.created_by, self.dealer)
+        self.assertEqual(dealer_executive.state, "Maharashtra")
+        self.assertEqual(dealer_executive.district, "Pune")
+
+    def test_dealer_executive_requires_state_and_district(self):
+        serializer = UserRegisterSerializer(
+            data=self.payload(state=" ", district=""),
+            context={"request": request_for(self.dealer)},
+        )
+
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("state", serializer.errors)
+        self.assertIn("district", serializer.errors)
+
+    def test_non_dealer_cannot_create_dealer_executive(self):
+        superadmin = make_user(
+            "dealer-executive-superadmin@x.com",
+            CustomUser.Role.SUPERADMIN,
+        )
+        serializer = UserRegisterSerializer(
+            data=self.payload(),
+            context={"request": request_for(superadmin)},
+        )
+
+        with self.assertRaises(PermissionDenied):
+            serializer.is_valid(raise_exception=True)
 
 
 class ExecutiveUserListTests(TestCase):
@@ -821,6 +880,322 @@ class UserListingTests(TestCase):
             [item["id"] for item in parent_response.json()["data"]["results"]],
             [self.child.id],
         )
+
+    def test_dealer_lists_its_executives_and_their_parent_users(self):
+        dealer_executive = make_user(
+            "list-dealer-executive@example.com",
+            CustomUser.Role.DEALER_EXECUTIVE,
+            created_by=self.dealer,
+            dealer=self.dealer,
+        )
+        executive_parent = make_user(
+            "list-parent-dealer-executive@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=dealer_executive,
+            dealer=self.dealer,
+        )
+        other_dealer = make_user(
+            "list-other-dealer@example.com",
+            CustomUser.Role.DEALER,
+            created_by=self.superadmin,
+        )
+        other_dealer_executive = make_user(
+            "list-other-dealer-executive@example.com",
+            CustomUser.Role.DEALER_EXECUTIVE,
+            created_by=other_dealer,
+            dealer=other_dealer,
+        )
+        make_user(
+            "list-other-dealer-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=other_dealer_executive,
+            dealer=other_dealer,
+        )
+
+        response = self.list_users_as(self.dealer)
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertCountEqual(
+            [item["id"] for item in response.json()["data"]["results"]],
+            [
+                self.dealer_parent.id,
+                self.dealer_non_direct_parent.id,
+                dealer_executive.id,
+                executive_parent.id,
+            ],
+        )
+
+    def test_dealer_executive_lists_dealer_parent_users_in_their_district(self):
+        dealer_executive = make_user(
+            "list-readonly-dealer-executive@example.com",
+            CustomUser.Role.DEALER_EXECUTIVE,
+            created_by=self.dealer,
+            dealer=self.dealer,
+            district="Pune",
+        )
+        matching_parent = make_user(
+            "list-readonly-matching-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=dealer_executive,
+            dealer=self.dealer,
+        )
+        matching_parent.user_profile.dealer = self.dealer
+        matching_parent.user_profile.district = "Pune"
+        matching_parent.user_profile.save(update_fields=["dealer", "district"])
+
+        dealer_created_parent = make_user(
+            "list-readonly-dealer-created-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.dealer,
+            dealer=self.dealer,
+        )
+        dealer_created_parent.user_profile.dealer = self.dealer
+        dealer_created_parent.user_profile.district = "Pune"
+        dealer_created_parent.user_profile.save(update_fields=["dealer", "district"])
+
+        wrong_district_parent = make_user(
+            "list-readonly-wrong-district-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.dealer,
+            dealer=self.dealer,
+        )
+        wrong_district_parent.user_profile.dealer = self.dealer
+        wrong_district_parent.user_profile.district = "Mumbai"
+        wrong_district_parent.user_profile.save(update_fields=["dealer", "district"])
+
+        other_dealer = make_user(
+            "list-readonly-other-dealer@example.com",
+            CustomUser.Role.DEALER,
+            created_by=self.superadmin,
+        )
+        other_dealer_parent = make_user(
+            "list-readonly-other-dealer-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=other_dealer,
+            dealer=other_dealer,
+        )
+        other_dealer_parent.user_profile.dealer = other_dealer
+        other_dealer_parent.user_profile.district = "Pune"
+        other_dealer_parent.user_profile.save(update_fields=["dealer", "district"])
+
+        response = self.list_users_as(dealer_executive)
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertCountEqual(
+            [item["id"] for item in response.json()["data"]["results"]],
+            [matching_parent.id, dealer_created_parent.id],
+        )
+
+
+class DealerExecutiveReadOnlyDataTests(TestCase):
+
+    def setUp(self):
+        self.dealer = make_user(
+            "readonly-dealer@example.com",
+            CustomUser.Role.DEALER,
+        )
+        self.dealer_executive = make_user(
+            "readonly-dealer-executive@example.com",
+            CustomUser.Role.DEALER_EXECUTIVE,
+            created_by=self.dealer,
+            dealer=self.dealer,
+            district="Pune",
+        )
+        self.own_parent = make_user(
+            "readonly-own-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.dealer_executive,
+            dealer=self.dealer,
+            district="Pune",
+        )
+        self.own_parent.user_profile.dealer = self.dealer
+        self.own_parent.user_profile.district = "Pune"
+        self.own_parent.user_profile.save(update_fields=["dealer", "district"])
+        self.dealer_parent = make_user(
+            "readonly-dealer-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.dealer,
+            dealer=self.dealer,
+        )
+        self.dealer_parent.user_profile.dealer = self.dealer
+        self.dealer_parent.user_profile.district = "Pune"
+        self.dealer_parent.user_profile.save(update_fields=["dealer", "district"])
+        self.wrong_district_parent = make_user(
+            "readonly-wrong-district-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.dealer,
+            dealer=self.dealer,
+        )
+        self.wrong_district_parent.user_profile.dealer = self.dealer
+        self.wrong_district_parent.user_profile.district = "Mumbai"
+        self.wrong_district_parent.user_profile.save(update_fields=["dealer", "district"])
+        self.other_dealer = make_user(
+            "readonly-other-dealer@example.com",
+            CustomUser.Role.DEALER,
+        )
+        self.other_parent = make_user(
+            "readonly-other-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.other_dealer,
+            dealer=self.other_dealer,
+        )
+        self.other_parent.user_profile.dealer = self.other_dealer
+        self.other_parent.user_profile.district = "Pune"
+        self.other_parent.user_profile.save(update_fields=["dealer", "district"])
+        self.own_device = Devices.objects.create(
+            serial_number="DE-OWN-DEVICE",
+            user_profile=self.own_parent.user_profile,
+            allocation_status="assigned_to_customer",
+            is_active=True,
+            secert_code="deowndev1",
+        )
+        self.dealer_device = Devices.objects.create(
+            serial_number="DE-DEALER-DEVICE",
+            user_profile=self.dealer_parent.user_profile,
+            allocation_status="assigned_to_customer",
+            is_active=True,
+            secert_code="dedlrdev1",
+        )
+        self.wrong_district_device = Devices.objects.create(
+            serial_number="DE-WRONG-DISTRICT",
+            user_profile=self.wrong_district_parent.user_profile,
+            allocation_status="assigned_to_customer",
+            is_active=True,
+            secert_code="dewrong01",
+        )
+        self.other_device = Devices.objects.create(
+            serial_number="DE-OTHER-DEVICE",
+            user_profile=self.other_parent.user_profile,
+            allocation_status="assigned_to_customer",
+            is_active=True,
+            secert_code="deother01",
+        )
+
+    def test_dealer_executive_lists_dealer_profiles_in_their_district(self):
+        request = APIRequestFactory().get("/")
+        force_authenticate(request, user=self.dealer_executive)
+
+        response = ListUserProfiles.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertCountEqual(
+            [profile["id"] for profile in response.data["data"]["results"]],
+            [
+                self.own_parent.user_profile.id,
+                self.dealer_parent.user_profile.id,
+            ],
+        )
+
+    def test_dealer_executive_can_open_only_matching_dealer_profiles(self):
+        matching_request = APIRequestFactory().get("/")
+        force_authenticate(matching_request, user=self.dealer_executive)
+        matching_response = UserProfileDetailes.as_view()(
+            matching_request,
+            pk=self.dealer_parent.user_profile.id,
+        )
+        self.assertEqual(matching_response.status_code, 200)
+
+        wrong_district_request = APIRequestFactory().get("/")
+        force_authenticate(wrong_district_request, user=self.dealer_executive)
+        wrong_district_response = UserProfileDetailes.as_view()(
+            wrong_district_request,
+            pk=self.wrong_district_parent.user_profile.id,
+        )
+        self.assertEqual(wrong_district_response.status_code, 403)
+
+    def test_dealer_executive_lists_only_devices_of_their_customers(self):
+        from apps.core.services.devices import get_all_devices
+
+        devices = get_all_devices(request_for(self.dealer_executive))
+
+        self.assertCountEqual(
+            list(devices),
+            [self.own_device, self.dealer_device],
+        )
+
+    def test_dealer_executive_cannot_create_users(self):
+        serializer = UserRegisterSerializer(
+            data={
+                "email": "readonly-created-user@example.com",
+                "password": "pw12345!x",
+                "password_confirm": "pw12345!x",
+                "role": CustomUser.Role.PARENT_USER,
+            },
+            context={"request": request_for(self.dealer_executive)},
+        )
+
+        with self.assertRaises(PermissionDenied):
+            serializer.is_valid(raise_exception=True)
+
+
+class DealerSetUserPasswordTests(TestCase):
+
+    def setUp(self):
+        self.dealer = make_user(
+            "password-dealer@example.com",
+            CustomUser.Role.DEALER,
+        )
+        self.dealer_executive = make_user(
+            "password-dealer-executive@example.com",
+            CustomUser.Role.DEALER_EXECUTIVE,
+            created_by=self.dealer,
+            dealer=self.dealer,
+        )
+        self.direct_parent = make_user(
+            "password-direct-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.dealer,
+            dealer=self.dealer,
+        )
+        self.executive_parent = make_user(
+            "password-executive-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.dealer_executive,
+            dealer=self.dealer,
+        )
+        self.other_dealer = make_user(
+            "password-other-dealer@example.com",
+            CustomUser.Role.DEALER,
+        )
+        self.other_parent = make_user(
+            "password-other-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+            created_by=self.other_dealer,
+            dealer=self.other_dealer,
+        )
+
+    def set_password(self, user):
+        from django.urls import reverse
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(self.dealer)
+        return client.post(
+            reverse("user_set_password", args=[user.pk]),
+            {
+                "new_password": "updated-password-123",
+                "confirm_password": "updated-password-123",
+            },
+            format="json",
+        )
+
+    def test_dealer_can_set_passwords_for_their_user_hierarchy(self):
+        for user in (
+            self.direct_parent,
+            self.dealer_executive,
+            self.executive_parent,
+        ):
+            with self.subTest(user=user.email):
+                response = self.set_password(user)
+
+                self.assertEqual(response.status_code, 200, response.content)
+                user.refresh_from_db()
+                self.assertTrue(user.check_password("updated-password-123"))
+
+    def test_dealer_cannot_set_password_for_another_dealers_user(self):
+        response = self.set_password(self.other_parent)
+
+        self.assertEqual(response.status_code, 403, response.content)
 
 
 class ParentUserDeviceListingTests(TestCase):

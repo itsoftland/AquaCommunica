@@ -4,7 +4,11 @@ from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
-from ...services.get_usr_profile import get_user_profile, get_user_profiles_list
+from ...services.get_usr_profile import (
+    can_view_user_profile,
+    get_user_profile,
+    get_user_profiles_list,
+)
 from ...services.get_dlr_profile import get_dealer_profile, get_dealer_profiles_list
 from ...models.customuser import CustomUser
 from ...models.profiles import UserProfile, DealerProfile
@@ -242,7 +246,7 @@ class UserProfileDetailes(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        if not request.user.is_superadmin and profile.created_by != request.user:
+        if not can_view_user_profile(request.user, profile):
 
             action_log.warning(
                 f"User profile fetch denied: id={pk}, "

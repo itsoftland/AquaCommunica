@@ -186,6 +186,16 @@ class UserRegisterSerializer(serializers.ModelSerializer):
         user = request.user
         created_by_role = user.role
 
+        if (
+            role == CustomUser.Role.DEALER_EXECUTIVE
+            and created_by_role != CustomUser.Role.DEALER
+        ):
+            log_auth.info(
+                "Registration fail - only dealers can create dealer executives"
+            )
+            raise PermissionDenied(
+                "Only dealer users can create dealer executive users."
+            )
 
         if user.is_superadmin:
 
@@ -205,7 +215,7 @@ class UserRegisterSerializer(serializers.ModelSerializer):
                     f"you can't create {role} user"
                 )
             
-        elif created_by_role in ["executive", "dealer" ]:
+        elif created_by_role == CustomUser.Role.EXECUTIVE:
 
             if role != "parent_user":
 
@@ -214,6 +224,24 @@ class UserRegisterSerializer(serializers.ModelSerializer):
                 raise PermissionDenied(
                     f"you don't have permission to create {role} user"
                 )
+
+        elif created_by_role == CustomUser.Role.DEALER:
+
+            if role not in (
+                CustomUser.Role.PARENT_USER,
+                CustomUser.Role.DEALER_EXECUTIVE,
+            ):
+
+                log_auth.info("Registration fail - don't have permission to create %s", role)
+
+                raise PermissionDenied(
+                    f"you don't have permission to create {role} user"
+                )
+
+        elif created_by_role == CustomUser.Role.DEALER_EXECUTIVE:
+            raise PermissionDenied(
+                "Dealer executives have view-only access to user accounts."
+            )
             
         elif user.is_parent_user:
 
@@ -256,6 +284,18 @@ class UserRegisterSerializer(serializers.ModelSerializer):
                 }
             )
 
+        if attrs.get("role") == CustomUser.Role.DEALER_EXECUTIVE:
+            location_errors = {}
+            for field in ("state", "district"):
+                value = attrs.get(field)
+                if not value or not value.strip():
+                    location_errors[field] = "This field is required."
+                else:
+                    attrs[field] = value.strip()
+
+            if location_errors:
+                raise serializers.ValidationError(location_errors)
+
         return attrs
 
 
@@ -276,12 +316,25 @@ class UserRegisterSerializer(serializers.ModelSerializer):
         dealer = None
         parent_profile = None
 
-        if requested_dealer is not None and role != CustomUser.Role.PARENT_USER:
+        if requested_dealer is not None and role not in (
+            CustomUser.Role.PARENT_USER,
+            CustomUser.Role.DEALER_EXECUTIVE,
+        ):
             raise serializers.ValidationError({
-                "dealer": "A dealer can only be assigned to a parent user."
+                "dealer": "A dealer can only be assigned to a parent or dealer executive."
             })
 
-        if role == CustomUser.Role.PARENT_USER:
+        if role == CustomUser.Role.DEALER_EXECUTIVE:
+            if created_by.role != CustomUser.Role.DEALER:
+                raise serializers.ValidationError({
+                    "role": "Only a dealer can create a dealer executive."
+                })
+            if requested_dealer not in (None, created_by):
+                raise serializers.ValidationError({
+                    "dealer": "A dealer executive must belong to the creating dealer."
+                })
+            dealer = created_by
+        elif role == CustomUser.Role.PARENT_USER:
             if created_by.role == CustomUser.Role.DEALER:
                 if requested_dealer not in (None, created_by):
                     raise serializers.ValidationError({

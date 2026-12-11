@@ -261,14 +261,14 @@ try {
         roleEl.style.cssText = "font-size: .8rem; font-weight: bold; opacity: .7; text-transform: capitalize;";
         emailEl.appendChild(roleEl);
     }
-    if (["superadmin", "dealer", "executive"].includes(user.role)) {
+    if (["superadmin", "dealer", "executive", "dealer_executive"].includes(user.role)) {
         document.getElementById("customer-link").hidden = false;
     }
-    if (["superadmin", "executive", "dealer", "parent_user"].includes(user.role)) {
+    if (["superadmin", "executive", "dealer", "dealer_executive", "parent_user"].includes(user.role)) {
         document.getElementById("user-link").hidden = false;
         document.getElementById("manage-label").hidden = false;
     }
-    if (["superadmin", "executive", "parent_user"].includes(user.role)) {
+    if (["superadmin", "executive", "dealer_executive", "parent_user"].includes(user.role)) {
         document.getElementById("device-link").hidden = false;
     }
     if (["parent_user", "child_user"].includes(user.role)) {

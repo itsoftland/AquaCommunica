@@ -56,12 +56,36 @@ def user_list(user):
     if user.role == dealer:
 
         action_log.info(
-            f"Listing parent users: requested_by={user.id}, role={user.role}"
+            f"Listing dealer users and their parent users: "
+            f"requested_by={user.id}, role={user.role}"
         )
 
         return CustomUser.objects.filter(
+            Q(
+                role__in=[parent, CustomUser.Role.DEALER_EXECUTIVE],
+                created_by=user,
+            )
+            | Q(
+                role=parent,
+                created_by__role=CustomUser.Role.DEALER_EXECUTIVE,
+                created_by__created_by=user,
+            )
+        )
+
+    if user.role == CustomUser.Role.DEALER_EXECUTIVE:
+
+        action_log.info(
+            f"Listing dealer executive parent users: requested_by={user.id}, "
+            f"dealer_id={user.dealer_id}, district={user.district}"
+        )
+
+        if not user.dealer_id:
+            return CustomUser.objects.none()
+
+        return CustomUser.objects.filter(
             role=parent,
-            created_by=user,
+            user_profile__dealer_id=user.dealer_id,
+            user_profile__district=user.district or "",
         )
 
     if user.is_parent_user:

@@ -66,6 +66,38 @@ class CanDeleteUser(BasePermission):
         )
 
 
+class CanSetUserPassword(CanDeleteUser):
+    """Controls who can set another user's password."""
+
+    def has_object_permission(self, request, view, obj):
+        current_user = request.user
+
+        if current_user.role != CustomUser.Role.DEALER:
+            return super().has_object_permission(request, view, obj)
+
+        if (
+            obj.role in (
+                CustomUser.Role.PARENT_USER,
+                CustomUser.Role.DEALER_EXECUTIVE,
+            )
+            and obj.created_by_id == current_user.id
+        ):
+            return True
+
+        creator = getattr(obj, "created_by", None)
+        if (
+            obj.role == CustomUser.Role.PARENT_USER
+            and creator is not None
+            and creator.role == CustomUser.Role.DEALER_EXECUTIVE
+            and creator.created_by_id == current_user.id
+        ):
+            return True
+
+        raise PermissionDenied(
+            "You can set passwords only for your parent users and dealer executives."
+        )
+
+
 class CanManageUserProfiles(BasePermission):
     """
     Superadmin can update any user.

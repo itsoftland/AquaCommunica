@@ -35,8 +35,8 @@
         }
         if (!res.ok) return toLogin();
         const body = await res.json();
-        // Only roles allowed to create users may view this page.
-        if (!["superadmin", "dealer", "parent_user", "executive"].includes(body.data.user.role)) {
+        // User-management viewers may view this page.
+        if (!["superadmin", "dealer", "parent_user", "executive", "dealer_executive"].includes(body.data.user.role)) {
             return window.location.replace("{% url 'dashboard' %}");
         }
     } catch (_) {
@@ -140,7 +140,11 @@ const ROLES_BY_CREATOR = {
         ["technician", "Technician"],
     ],
     executive: [["parent_user", "Parent User"]],
-    dealer: [["parent_user", "Parent User"]],
+    dealer: [
+        ["parent_user", "Parent User"],
+        ["dealer_executive", "Dealer Executive"],
+    ],
+    dealer_executive: [["parent_user", "Parent User"]],
     parent_user: [["child_user", "Child User"]],
 };
 
@@ -157,6 +161,7 @@ function flattenErrors(v) {
 function openAddUser() {
     let me = {};
     try { me = JSON.parse(localStorage.getItem("user") || "{}"); } catch (_) {}
+    if (me.role === "dealer_executive") return;
     const select = document.getElementById("add-role");
     select.innerHTML = "";
     for (const [value, label] of (ROLES_BY_CREATOR[me.role] || [])) {
@@ -171,15 +176,17 @@ function openAddUser() {
     setTimeout(() => document.querySelector("#add-form [name=email]").focus(), 0);
 }
 function updateExecutiveFields() {
-    const isExecutive = document.getElementById("add-role").value === "executive";
+    const hasLocation = ["executive", "dealer_executive"].includes(
+        document.getElementById("add-role").value
+    );
     for (const name of ["state", "district"]) {
         const field = document.getElementById(`add-${name}-field`);
         const input = document.querySelector(`#add-form [name="${name}"]`);
-        field.hidden = !isExecutive;
-        input.required = isExecutive;
-        if (!isExecutive) input.value = "";
+        field.hidden = !hasLocation;
+        input.required = hasLocation;
+        if (!hasLocation) input.value = "";
     }
-    if (!isExecutive) fillExecutiveDistricts();
+    if (!hasLocation) fillExecutiveDistricts();
 }
 function fillExecutiveDistricts() {
     const form = document.getElementById("add-form");
@@ -235,7 +242,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 password: f.password.value,
                 password_confirm: f.password_confirm.value,
             };
-            if (f.role.value === "executive") {
+            if (["executive", "dealer_executive"].includes(f.role.value)) {
                 userData.state = f.state.value.trim();
                 userData.district = f.district.value.trim();
             }
@@ -420,6 +427,9 @@ let prevUrl = null, nextUrl = null, pageSize = 0;
 document.addEventListener("DOMContentLoaded", () => {
     let me = {};
     try { me = JSON.parse(localStorage.getItem("user") || "{}"); } catch (_) {}
+    if (me.role === "dealer_executive") {
+        document.getElementById("add-user-button").hidden = true;
+    }
     document.getElementById("client-type-header").hidden = HIDE_CLIENT_TYPE;
     document.querySelector("#user-body td").colSpan = VISIBLE_USER_COLUMNS;
     const select = document.getElementById("f-role");
@@ -481,7 +491,7 @@ async function loadUsers(url = currentUrl) {
     document.getElementById("pager-info").textContent = page + " / " + pages;
     document.getElementById("pager-prev").disabled = !prevUrl;
     document.getElementById("pager-next").disabled = !nextUrl;
-    if (!rows.length) return message(url.includes("?") ? "No users match the selected filters. Try clearing them." : "No users yet. Click \"+ Add User\" to create one.");
+    if (!rows.length) return message(url.includes("?") ? "No users match the selected filters. Try clearing them." : CURRENT_USER_ROLE === "dealer_executive" ? "No users yet." : "No users yet. Click \"+ Add User\" to create one.");
 
     document.getElementById("user-table").classList.remove("is-loading");
     const fmtDate = (v) => v ? new Date(v).toLocaleDateString() : v;
@@ -518,7 +528,7 @@ async function loadUsers(url = currentUrl) {
 
         const sCell = tr.children[7];
         sCell.textContent = "";
-        if (CURRENT_USER_ROLE === "parent_user") {
+        if (["parent_user", "dealer_executive"].includes(CURRENT_USER_ROLE)) {
             sCell.textContent = u.is_active ? "Active" : "Inactive";
         } else {
             const sw = document.createElement("label");
@@ -551,7 +561,7 @@ async function loadUsers(url = currentUrl) {
                 promoteBtn.addEventListener("click", () => promoteChildToParent(u, promoteBtn));
                 aCell.appendChild(promoteBtn);
             }
-        } else {
+        } else if (CURRENT_USER_ROLE !== "dealer_executive") {
             const delBtn = document.createElement("button");
             delBtn.type = "button";
             delBtn.className = "action-btn action-danger";
@@ -583,7 +593,7 @@ async function loadUsers(url = currentUrl) {
 <div class="customer-page">
     <div class="page-head">
         <h1>Users</h1>
-        <button type="button" class="btn-add" onclick="openAddUser()">+ Add User</button>
+        <button type="button" class="btn-add" id="add-user-button" onclick="openAddUser()">+ Add User</button>
     </div>
     <div class="filter-bar">
         <label class="search-label">Search
