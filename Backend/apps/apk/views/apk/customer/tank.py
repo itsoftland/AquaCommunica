@@ -207,3 +207,6 @@ class ApkTankDeviceConfigView(APIView):
             "Tank devices configured.",
             status=status.HTTP_200_OK,
         )
+
+    def put(self, request, pk):
+        return self.post(request, pk)

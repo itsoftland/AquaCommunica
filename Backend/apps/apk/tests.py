@@ -552,8 +552,14 @@ class ApkTankDeviceConfigViewTests(TestCase):
             secert_code="apkconfig",
         )
 
-    def request_config(self, user, method, data=None):
-        path = reverse("apk-tank-device-config", args=[self.tank.pk])
+    def request_config(
+        self,
+        user,
+        method,
+        data=None,
+        route_name="apk-tank-device-config",
+    ):
+        path = reverse(route_name, args=[self.tank.pk])
         request = getattr(self.factory, method)(path, data, format="json")
         force_authenticate(request, user=user)
         return ApkTankDeviceConfigView.as_view()(request, pk=self.tank.pk)
@@ -600,9 +606,46 @@ class ApkTankDeviceConfigViewTests(TestCase):
     def test_child_can_read_but_cannot_configure_parent_tank(self):
         get_response = self.request_config(self.child, "get")
         post_response = self.request_config(self.child, "post", self.payload())
+        put_response = self.request_config(
+            self.child,
+            "put",
+            self.payload(),
+            route_name="apk-update-tank-device-config",
+        )
 
         self.assertEqual(get_response.status_code, 200, get_response.data)
         self.assertEqual(post_response.status_code, 403, post_response.data)
+        self.assertEqual(put_response.status_code, 403, put_response.data)
+
+    def test_parent_can_update_tank_device_configuration(self):
+        self.request_config(self.parent, "post", self.payload())
+        repeater = self.create_device("APK-RP1", "repeater_l1")
+        payload = self.payload()
+        payload["requirements"]["repeater_l1"] = 1
+        payload["devices"]["repeater_l1"] = [repeater.pk]
+        payload["uplink"] = [
+            self.transmitter.pk,
+            repeater.pk,
+            self.gateway.pk,
+        ]
+
+        response = self.request_config(
+            self.parent,
+            "put",
+            payload,
+            route_name="apk-update-tank-device-config",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.tank.tank_devices.count(), 5)
+        self.assertEqual(self.tank.requirements.count(), 5)
+        self.assertEqual(self.tank.routes.count(), 3)
+
+        get_response = self.request_config(self.parent, "get")
+        self.assertEqual(
+            get_response.data["data"]["uplink"],
+            [self.transmitter.pk, repeater.pk, self.gateway.pk],
+        )
 
     def test_user_cannot_read_or_configure_another_users_tank(self):
         other_parent = CustomUser.objects.create_user(
