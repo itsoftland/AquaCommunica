@@ -9,6 +9,7 @@ from ....serializers.auth import ApkParentUserRegisterSerializer
 from ....serializers.customer.device import ApkDashboardResponseSerializer
 from ....services.dashboard import (
     ParentUserProfileNotFoundError,
+    get_apk_executive_dashboard_devices,
     get_apk_dashboard_data,
 )
 
@@ -60,6 +61,18 @@ class ApkDashboardView(APIView):
             parent_user = user
         elif user.role == CustomUser.Role.CHILD_USER:
             parent_user = user.parent_profile
+        elif user.role == CustomUser.Role.EXECUTIVE:
+            devices = get_apk_executive_dashboard_devices(user)
+            serializer = ApkDashboardResponseSerializer({
+                "no_of_devices_mapped": len(devices),
+                "mapped_devices": devices,
+                "tanks": [],
+            })
+            return success_response(
+                "Dashboard data fetched successfully.",
+                serializer.data,
+                status=status.HTTP_200_OK,
+            )
         else:
             serializer = ApkDashboardResponseSerializer({
                 "no_of_devices_mapped": 0,

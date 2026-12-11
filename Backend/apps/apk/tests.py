@@ -343,6 +343,31 @@ class ApkDashboardViewTests(TestCase):
             ],
         )
 
+    def test_executive_receives_devices_from_matching_profile_district(self):
+        executive = CustomUser.objects.create_user(
+            email="dashboard-executive@example.com",
+            password="test-password",
+            role=CustomUser.Role.EXECUTIVE,
+            district="North",
+        )
+        self.parent.user_profile.district = "North"
+        self.parent.user_profile.save(update_fields=["district"])
+        self.other_parent.user_profile.district = "South"
+        self.other_parent.user_profile.save(update_fields=["district"])
+
+        response = self.get_dashboard(executive)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"]["no_of_devices_mapped"], 2)
+        self.assertCountEqual(
+            response.data["data"]["mapped_devices"],
+            [
+                {"serial_number": "dashboard-device-001", "device_type": "receiver"},
+                {"serial_number": "dashboard-device-002", "device_type": "gateway"},
+            ],
+        )
+        self.assertEqual(response.data["data"]["tanks"], [])
+
     def test_parent_receives_tank_details(self):
         Tank.objects.create(
             name="Dashboard tank",
