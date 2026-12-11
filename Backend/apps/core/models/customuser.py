@@ -11,13 +11,14 @@ from apps.core.managers import CustomUserManager
 class CustomUser(AbstractUser):
 
     class Role(models.TextChoices):
-        SUPERADMIN  = "superadmin", "Super Admin"
-        EXECUTIVE   = "executive", "Executive"
-        DEALER      = "dealer", "Dealer"
-        PRODUCTION  = "production", "Production"
-        PARENT_USER = "parent_user", "Parent User"
-        CHILD_USER  = "child_user", "Child User"
-        TECHNICIAN  = "technician", "Technician"
+        SUPERADMIN       = "superadmin", "Super Admin"
+        EXECUTIVE        = "executive", "Executive"
+        DEALER           = "dealer", "Dealer"
+        DEALER_EXECUTIVE = "dealer_executive", "Dealer Executive"
+        PRODUCTION       = "production", "Production"
+        PARENT_USER      = "parent_user", "Parent User"
+        CHILD_USER       = "child_user", "Child User"
+        TECHNICIAN       = "technician", "Technician"
 
 
     # A user admin may own at most this many parent users.
