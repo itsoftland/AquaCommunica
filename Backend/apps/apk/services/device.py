@@ -46,8 +46,13 @@ def get_device_config(user, serial_number):
     elif user.role == CustomUser.Role.TECHNICIAN:
         profiles = UserProfile.objects.all()
     elif user.role == CustomUser.Role.DEALER:
+        profiles = UserProfile.objects.filter(dealer=user)
+    elif user.role == CustomUser.Role.DEALER_EXECUTIVE:
+        if not user.dealer_id:
+            raise MappedDeviceNotFoundError
         profiles = UserProfile.objects.filter(
-            client_type=UserProfile.ClientType.DEALER
+            dealer_id=user.dealer_id,
+            district=user.district or "",
         )
     else:
         raise DeviceConfigAccessDeniedError

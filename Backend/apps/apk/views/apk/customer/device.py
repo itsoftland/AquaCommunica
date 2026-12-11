@@ -81,7 +81,7 @@ class DeviceConfigDetailsView(APIView):
             )
         except DeviceConfigAccessDeniedError:
             return error_response(
-                "Only parent, executive, technician, and dealer users can view device configuration.",
+                "Only parent, executive, technician, dealer, and dealer executive users can view device configuration.",
                 status=status.HTTP_403_FORBIDDEN,
             )
         except MappedDeviceNotFoundError:

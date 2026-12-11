@@ -16,7 +16,7 @@ from apps.core.services.device_uuid_encryption import decrypt_device_uuid
 from .tasks import clear_expired_apk_login_otps
 from .views.apk.production.device import RegisterDeviceView
 from .views.apk.customer.user import ApkDashboardView, CreateParentUserView
-from .views.apk.customer.device import CheckDeviceSerialView, DeviceConfigView
+from .views.apk.customer.device import CheckDeviceSerialView, DeviceConfigDetailsView
 from .views.apk.auth import (
     ApkLoginOtpVerifyView,
     ApkLoginView,
@@ -849,7 +849,7 @@ class DeviceConfigViewTests(TestCase):
             format="json",
         )
         force_authenticate(request, user=user)
-        return DeviceConfigView.as_view()(request)
+        return DeviceConfigDetailsView.as_view()(request)
 
     def test_parent_receives_tanks_and_incoming_outgoing_devices(self):
         response = self.post_config(self.parent, "config-target")
@@ -912,8 +912,9 @@ class DeviceConfigViewTests(TestCase):
             "device-config-dealer-parent@example.com",
             CustomUser.Role.PARENT_USER,
         )
+        dealer_parent.user_profile.dealer = dealer
         dealer_parent.user_profile.client_type = UserProfile.ClientType.DEALER
-        dealer_parent.user_profile.save(update_fields=["client_type"])
+        dealer_parent.user_profile.save(update_fields=["dealer", "client_type"])
         self.create_device("dealer-device", "receiver", dealer_parent.user_profile)
 
         self.assertEqual(
@@ -925,6 +926,73 @@ class DeviceConfigViewTests(TestCase):
             404,
         )
 
+    def test_dealer_executive_can_check_only_matching_dealer_and_district(self):
+        dealer = self.create_user(
+            "device-config-exec-dealer@example.com",
+            CustomUser.Role.DEALER,
+        )
+        executive = self.create_user(
+            "device-config-dealer-executive@example.com",
+            CustomUser.Role.DEALER_EXECUTIVE,
+            dealer=dealer,
+            district="North",
+        )
+        matching_parent = self.create_user(
+            "device-config-matching-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+        )
+        matching_parent.user_profile.dealer = dealer
+        matching_parent.user_profile.district = "North"
+        matching_parent.user_profile.save(update_fields=["dealer", "district"])
+        self.create_device(
+            "dealer-exec-device",
+            "receiver",
+            matching_parent.user_profile,
+        )
+
+        wrong_district_parent = self.create_user(
+            "device-config-wrong-district-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+        )
+        wrong_district_parent.user_profile.dealer = dealer
+        wrong_district_parent.user_profile.district = "South"
+        wrong_district_parent.user_profile.save(update_fields=["dealer", "district"])
+        self.create_device(
+            "dealer-exec-south-device",
+            "receiver",
+            wrong_district_parent.user_profile,
+        )
+
+        other_dealer = self.create_user(
+            "device-config-other-dealer@example.com",
+            CustomUser.Role.DEALER,
+        )
+        other_parent = self.create_user(
+            "device-config-other-dealer-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+        )
+        other_parent.user_profile.dealer = other_dealer
+        other_parent.user_profile.district = "North"
+        other_parent.user_profile.save(update_fields=["dealer", "district"])
+        self.create_device(
+            "other-dealer-exec-device",
+            "receiver",
+            other_parent.user_profile,
+        )
+
+        self.assertEqual(
+            self.post_config(executive, "dealer-exec-device").status_code,
+            200,
+        )
+        self.assertEqual(
+            self.post_config(executive, "dealer-exec-south-device").status_code,
+            404,
+        )
+        self.assertEqual(
+            self.post_config(executive, "other-dealer-exec-device").status_code,
+            404,
+        )
+
     def test_unsupported_roles_and_missing_serial_are_rejected(self):
         production = self.create_user(
             "device-config-production@example.com",
@@ -932,6 +1000,14 @@ class DeviceConfigViewTests(TestCase):
         )
         forbidden_response = self.post_config(production, "config-target")
         self.assertEqual(forbidden_response.status_code, 403)
+        child = self.create_user(
+            "device-config-child@example.com",
+            CustomUser.Role.CHILD_USER,
+        )
+        self.assertEqual(
+            self.post_config(child, "config-target").status_code,
+            403,
+        )
 
         request = self.factory.post(
             "/AQUACOMMUNICA/apk/device-config/",
@@ -939,5 +1015,5 @@ class DeviceConfigViewTests(TestCase):
             format="json",
         )
         force_authenticate(request, user=self.parent)
-        invalid_response = DeviceConfigView.as_view()(request)
+        invalid_response = DeviceConfigDetailsView.as_view()(request)
         self.assertEqual(invalid_response.status_code, 400)
