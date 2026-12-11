@@ -27,6 +27,11 @@ urlpatterns = [
         name="apk-create-tank",
     ),
     path(
+        'tank-device-config/<int:pk>/',
+        customer_tank.ApkTankDeviceConfigView.as_view(),
+        name="apk-tank-device-config",
+    ),
+    path(
         'check-device-serial/',
         customer_device.CheckDeviceSerialView.as_view(),
         name="apk-check-device-serial",

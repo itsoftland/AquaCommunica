@@ -18,7 +18,7 @@ from .tasks import clear_expired_apk_login_otps
 from .views.apk.production.device import RegisterDeviceView
 from .views.apk.customer.user import ApkDashboardView, CreateParentUserView
 from .views.apk.customer.device import CheckDeviceSerialView, DeviceConfigDetailsView
-from .views.apk.customer.tank import ApkCreateTankView
+from .views.apk.customer.tank import ApkCreateTankView, ApkTankDeviceConfigView
 from .views.apk.auth import (
     ApkLoginOtpVerifyView,
     ApkLoginView,
@@ -516,6 +516,122 @@ class ApkCreateTankViewTests(TestCase):
                 self.assertEqual(response.status_code, 403, response.data)
 
         self.assertFalse(Tank.objects.exists())
+
+
+class ApkTankDeviceConfigViewTests(TestCase):
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.parent = CustomUser.objects.create_user(
+            email="apk-tank-config-parent@example.com",
+            password="test-password",
+            role=CustomUser.Role.PARENT_USER,
+        )
+        self.child = CustomUser.objects.create_user(
+            email="apk-tank-config-child@example.com",
+            password="test-password",
+            role=CustomUser.Role.CHILD_USER,
+            parent_profile=self.parent,
+        )
+        self.tank = Tank.objects.create(
+            name="APK config tank",
+            user_profile=self.parent.user_profile,
+            capacity_litres=1000,
+            created_by=self.parent,
+        )
+        self.transmitter = self.create_device("APK-TX", "transmitter")
+        self.gateway = self.create_device("APK-GW", "gateway")
+        self.receiver = self.create_device("APK-RX", "receiver")
+        self.pump_controller = self.create_device("APK-PC", "pump_controller")
+
+    def create_device(self, serial_number, device_type):
+        return Devices.objects.create(
+            serial_number=serial_number,
+            device_type=device_type,
+            user_profile=self.parent.user_profile,
+            secert_code="apkconfig",
+        )
+
+    def request_config(self, user, method, data=None):
+        path = reverse("apk-tank-device-config", args=[self.tank.pk])
+        request = getattr(self.factory, method)(path, data, format="json")
+        force_authenticate(request, user=user)
+        return ApkTankDeviceConfigView.as_view()(request, pk=self.tank.pk)
+
+    def payload(self):
+        return {
+            "requirements": {
+                "transmitter": 1,
+                "gateway": 1,
+                "receiver": 1,
+                "pump_controller": 1,
+            },
+            "devices": {
+                "transmitter": [self.transmitter.pk],
+                "gateway": [self.gateway.pk],
+                "receiver": [self.receiver.pk],
+                "pump_controller": [self.pump_controller.pk],
+            },
+            "uplink": [self.transmitter.pk, self.gateway.pk],
+            "downlink": [self.receiver.pk, self.pump_controller.pk],
+        }
+
+    def test_parent_can_configure_and_read_tank_devices(self):
+        post_response = self.request_config(self.parent, "post", self.payload())
+
+        self.assertEqual(post_response.status_code, 200, post_response.data)
+        self.assertEqual(post_response.data["message"], "Tank devices configured.")
+        self.assertEqual(self.tank.tank_devices.count(), 4)
+        self.assertEqual(self.tank.requirements.count(), 4)
+        self.assertEqual(self.tank.routes.count(), 2)
+
+        get_response = self.request_config(self.parent, "get")
+
+        self.assertEqual(get_response.status_code, 200, get_response.data)
+        config = get_response.data["data"]
+        self.assertTrue(config["is_configured"])
+        self.assertEqual(config["requirements"]["transmitter"], 1)
+        self.assertEqual(config["uplink"], [self.transmitter.pk, self.gateway.pk])
+        self.assertEqual(
+            config["downlink"],
+            [self.receiver.pk, self.pump_controller.pk],
+        )
+
+    def test_child_can_read_but_cannot_configure_parent_tank(self):
+        get_response = self.request_config(self.child, "get")
+        post_response = self.request_config(self.child, "post", self.payload())
+
+        self.assertEqual(get_response.status_code, 200, get_response.data)
+        self.assertEqual(post_response.status_code, 403, post_response.data)
+
+    def test_user_cannot_read_or_configure_another_users_tank(self):
+        other_parent = CustomUser.objects.create_user(
+            email="apk-tank-config-other-parent@example.com",
+            password="test-password",
+            role=CustomUser.Role.PARENT_USER,
+        )
+        self.tank2 = Tank.objects.create(
+            name="Other tank",
+            user_profile=other_parent.user_profile,
+            capacity_litres=1000,
+            created_by=other_parent,
+        )
+        request = self.factory.get(
+            reverse("apk-tank-device-config", args=[self.tank2.pk])
+        )
+        force_authenticate(request, user=self.parent)
+        get_response = ApkTankDeviceConfigView.as_view()(request, pk=self.tank2.pk)
+
+        self.assertEqual(get_response.status_code, 404, get_response.data)
+
+    def test_invalid_configuration_returns_validation_errors(self):
+        response = self.request_config(
+            self.parent,
+            "post",
+            {**self.payload(), "uplink": [self.transmitter.pk, 999999]},
+        )
+
+        self.assertEqual(response.status_code, 400, response.data)
 
 
 class ApkLogoutViewTests(TestCase):
