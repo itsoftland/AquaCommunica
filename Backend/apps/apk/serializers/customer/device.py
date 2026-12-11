@@ -19,6 +19,31 @@ class DeviceSerialLookupResponseSerializer(serializers.Serializer):
     encrypted_uuid = serializers.CharField(source="uuid", read_only=True)
 
 
+class DeviceConfigConnectedDeviceSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Devices
+        fields = ("serial_number", "device_type")
+        read_only_fields = fields
+
+
+class DeviceConfigTankSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Tank
+        fields = ("id", "name")
+        read_only_fields = fields
+
+
+class DeviceConfigResponseSerializer(serializers.Serializer):
+    serial_number = serializers.CharField()
+    device_type = serializers.CharField()
+    tank_count = serializers.IntegerField()
+    tanks = DeviceConfigTankSerializer(many=True)
+    incoming_device_count = serializers.IntegerField()
+    incoming_devices = DeviceConfigConnectedDeviceSerializer(many=True)
+    outgoing_device_count = serializers.IntegerField()
+    outgoing_devices = DeviceConfigConnectedDeviceSerializer(many=True)
+
+
 class ApkDashboardDeviceSerializer(serializers.ModelSerializer):
     class Meta:
         model = Devices

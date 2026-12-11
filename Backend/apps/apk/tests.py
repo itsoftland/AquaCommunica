@@ -10,12 +10,13 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from apps.core.models.audit import AuditLog
 from apps.core.models.customuser import CustomUser
 from apps.core.models.device import Devices
-from apps.core.models.tank import Tank
+from apps.core.models.profiles import UserProfile
+from apps.core.models.tank import Tank, TankDevice, TankRoute
 from apps.core.services.device_uuid_encryption import decrypt_device_uuid
 from .tasks import clear_expired_apk_login_otps
 from .views.apk.production.device import RegisterDeviceView
 from .views.apk.customer.user import ApkDashboardView, CreateParentUserView
-from .views.apk.customer.device import CheckDeviceSerialView
+from .views.apk.customer.device import CheckDeviceSerialView, DeviceConfigView
 from .views.apk.auth import (
     ApkLoginOtpVerifyView,
     ApkLoginView,
@@ -770,3 +771,173 @@ class CheckDeviceSerialViewTests(TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertIn("serial_number", response.data["data"])
+
+
+class DeviceConfigViewTests(TestCase):
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.parent = self.create_user(
+            "device-config-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+            district="North",
+        )
+        self.target = self.create_device(
+            "config-target",
+            "receiver",
+            self.parent.user_profile,
+        )
+        self.incoming = self.create_device(
+            "config-source",
+            "transmitter",
+            self.parent.user_profile,
+        )
+        self.outgoing = self.create_device(
+            "config-destination",
+            "pump_controller",
+            self.parent.user_profile,
+        )
+        tank = Tank.objects.create(
+            name="Config tank",
+            user_profile=self.parent.user_profile,
+            capacity_litres=500,
+        )
+        TankDevice.objects.create(tank=tank, device=self.target)
+        TankRoute.objects.create(
+            tank=tank,
+            source=self.incoming,
+            destination=self.target,
+            direction="uplink",
+            hop_order=0,
+        )
+        TankRoute.objects.create(
+            tank=tank,
+            source=self.target,
+            destination=self.outgoing,
+            direction="downlink",
+            hop_order=0,
+        )
+        self.tank = tank
+
+    @staticmethod
+    def create_user(email, role, **extra):
+        user = CustomUser.objects.create_user(
+            email=email,
+            password="test-password",
+            role=role,
+            **extra,
+        )
+        if role == CustomUser.Role.PARENT_USER:
+            profile = user.user_profile
+            profile.district = extra.get("district", "")
+            profile.save(update_fields=["district"])
+        return user
+
+    @staticmethod
+    def create_device(serial_number, device_type, profile):
+        return Devices.objects.create(
+            serial_number=serial_number,
+            device_type=device_type,
+            user_profile=profile,
+            secert_code=serial_number[:10],
+        )
+
+    def post_config(self, user, serial_number):
+        request = self.factory.post(
+            "/AQUACOMMUNICA/apk/device-config/",
+            {"serial_number": serial_number},
+            format="json",
+        )
+        force_authenticate(request, user=user)
+        return DeviceConfigView.as_view()(request)
+
+    def test_parent_receives_tanks_and_incoming_outgoing_devices(self):
+        response = self.post_config(self.parent, "config-target")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"]["tank_count"], 1)
+        self.assertEqual(
+            response.data["data"]["tanks"],
+            [{"id": self.tank.id, "name": "Config tank"}],
+        )
+        self.assertEqual(response.data["data"]["incoming_device_count"], 1)
+        self.assertEqual(
+            response.data["data"]["incoming_devices"],
+            [{"serial_number": "config-source", "device_type": "transmitter"}],
+        )
+        self.assertEqual(response.data["data"]["outgoing_device_count"], 1)
+        self.assertEqual(
+            response.data["data"]["outgoing_devices"],
+            [{"serial_number": "config-destination", "device_type": "pump_controller"}],
+        )
+
+    def test_executive_is_limited_to_matching_district(self):
+        executive = self.create_user(
+            "device-config-executive@example.com",
+            CustomUser.Role.EXECUTIVE,
+            district="North",
+        )
+        south_parent = self.create_user(
+            "device-config-south@example.com",
+            CustomUser.Role.PARENT_USER,
+            district="South",
+        )
+        self.create_device("south-device", "receiver", south_parent.user_profile)
+
+        self.assertEqual(
+            self.post_config(executive, "config-target").status_code,
+            200,
+        )
+        self.assertEqual(
+            self.post_config(executive, "south-device").status_code,
+            404,
+        )
+
+    def test_technician_can_check_any_user_profile(self):
+        technician = self.create_user(
+            "device-config-technician@example.com",
+            CustomUser.Role.TECHNICIAN,
+        )
+
+        response = self.post_config(technician, "config-target")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_dealer_can_check_only_dealer_client_profiles(self):
+        dealer = self.create_user(
+            "device-config-dealer@example.com",
+            CustomUser.Role.DEALER,
+        )
+        dealer_parent = self.create_user(
+            "device-config-dealer-parent@example.com",
+            CustomUser.Role.PARENT_USER,
+        )
+        dealer_parent.user_profile.client_type = UserProfile.ClientType.DEALER
+        dealer_parent.user_profile.save(update_fields=["client_type"])
+        self.create_device("dealer-device", "receiver", dealer_parent.user_profile)
+
+        self.assertEqual(
+            self.post_config(dealer, "dealer-device").status_code,
+            200,
+        )
+        self.assertEqual(
+            self.post_config(dealer, "config-target").status_code,
+            404,
+        )
+
+    def test_unsupported_roles_and_missing_serial_are_rejected(self):
+        production = self.create_user(
+            "device-config-production@example.com",
+            CustomUser.Role.PRODUCTION,
+        )
+        forbidden_response = self.post_config(production, "config-target")
+        self.assertEqual(forbidden_response.status_code, 403)
+
+        request = self.factory.post(
+            "/AQUACOMMUNICA/apk/device-config/",
+            {},
+            format="json",
+        )
+        force_authenticate(request, user=self.parent)
+        invalid_response = DeviceConfigView.as_view()(request)
+        self.assertEqual(invalid_response.status_code, 400)

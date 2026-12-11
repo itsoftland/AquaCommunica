@@ -25,6 +25,11 @@ urlpatterns = [
         customer_device.CheckDeviceSerialView.as_view(),
         name="apk-check-device-serial",
     ),
+    path(
+        'device-config-details/',
+        customer_device.DeviceConfigDetailsView.as_view(),
+        name="apk-device-config",
+    ),
 
     # device
     path('register-device/', device.RegisterDeviceView.as_view(), name='register_device'),
